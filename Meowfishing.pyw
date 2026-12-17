@@ -25,7 +25,7 @@ finally:
 
 F8, F9 = 0x77, 0x78
 BITE_TIMEOUT = 11.0
-SALE_AT = 900
+SALE_AT = 10  # Trigger auto-sell after every 10 caught fish.
 
 
 if sys.platform == 'darwin':
