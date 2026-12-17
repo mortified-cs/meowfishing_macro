@@ -25,7 +25,13 @@ finally:
 
 F8, F9 = 0x77, 0x78
 BITE_TIMEOUT = 11.0
-SALE_AT = 10  # Trigger auto-sell after every 10 caught fish.
+SALE_AT = 10
+# Travel and shoreline data use sentence case for area keys.
+SELLERS = {'Town': 'Biscuit', 'Creek woods': 'Hazel', 'The marsh': 'Tansy'}
+
+
+def supports_selling(place):
+    return place == 'Current spot' or place in SELLERS
 
 
 if sys.platform == 'darwin':
@@ -998,6 +1004,7 @@ class SaleRecording:
         self.note(status)
         self.in_shop = False
 
+
 class FishingRun:
     def __init__(self, hwnd, aim, stop, report, diagnostics, christmas=None):
         self.hwnd = hwnd
@@ -1018,10 +1025,6 @@ class FishingRun:
         self.approach = True
         self.simple = False
         self.auto_aim = False
-        self.bag_checked = -1
-        self.last_count = None
-        self.unchanged = 0
-        self.sale_floor = SALE_AT
         self.open_crates = True
         self.biome, self.bay = 'Current spot', False
         self.return_to_spot = True
@@ -1036,7 +1039,8 @@ class FishingRun:
         self.equip_failures = 0
         self.route_phase = None
         self.auto_sell = False
-        self.sale_progress = self.retry_sale_at = 0
+        self.sale_progress = 0
+        self.sale_outcome = None
         self.sale_interrupted = False
         self.stop = stop
         self._report = report
@@ -1201,7 +1205,7 @@ class FishingRun:
                     if starting:
                         starting = False
                         self.prepare_screen()
-                    if not self.active():
+                        if not self.active():
                             continue
                     if self.sale_interrupted:
                         self.report('Stopped · Check the shop before restarting')
@@ -1302,82 +1306,82 @@ class FishingRun:
         self.check_existing = False
         return False
 
+    @property
+    def selling_enabled(self):
+        return not self.simple and self.auto_sell and supports_selling(self.biome)
+
     def visit_stall(self):
         """Only enter a sale between catches, never midway through a cast."""
-        if self.simple or not self.auto_sell or self.sale_progress < SALE_AT:
+        if (not self.selling_enabled or self.sale_progress < SALE_AT or self.line_out
+                or self.collect_pending or self.retract_pending or self.sale_interrupted):
             return False
+        if self.stop.is_set():
+            return True
         recording = self.sale_recording = SaleRecording()
         self.report('Auto sell starting · Saving local replay' if recording.enabled
                     else 'Auto sell starting · Replay unavailable')
-        status = 'Sale interrupted'
+        self.sale_outcome = 'Sale interrupted'
         try:
             stopped = self._visit_stall()
-            if not stopped and not self.sale_interrupted:
-                status = 'Stall not found' if self.retry_sale_at else 'Sale complete'
-            return stopped
         finally:
-            recording.finish(status)
+            recording.finish(self.sale_outcome)
             self.sale_recording = None
-            if not recording.enabled:
-                self.report('Could not save local replay · Check storage')
+        if not recording.enabled and not stopped:
+            self.report('Could not save local replay · Check storage')
+        return stopped
 
     def _visit_stall(self):
         self.sale_interrupted = True
         trip = Trip(self)
         self.sale_recording.in_shop = True
-        if self.biome == 'Current spot':
-            self.report('Checking the return area on Travel')
-            menu = trip.open_map()
-            place = menu.get('current') if menu else None
-            if (place,False) not in ROUTES or not trip.back_to_game():
-                self.report('Stopped · Could not confirm the return area')
-                return True
-            self.biome = place
-        place = self.biome
-        self.report('Looking for the fish stall · ' + place)
+        before = bag_count(self.capture()) if trip.active() else None
         found = trip.find_stall()
-        completed = False
-        merchant = Merchant(trip)
-        if found and trip.active():
+        place = self.biome
+        if found:
             self.sale_recording.in_shop = True
-            try:
-                completed = merchant.trade(dry_run=False)
-            finally:
-                self.sale_recording.in_shop = False
-        if found and not completed:
-            detail = merchant.failure or 'Check the shop before restarting'
-            self.report('Stopped · ' + detail)
-            return True
-        if completed:
-            self.sale_progress = self.retry_sale_at = 0
-            remaining = bag_count(self.capture()) if self.active() else None
-            self.last_count = remaining
-            self.unchanged = 0
-            self.sale_floor = max(SALE_AT, (remaining or 0) + 100)
-            self.bag_checked = self.caught
-            self.report('Sale complete · Returning to the pond')
+            merchant = Merchant(trip)
+            if not merchant.trade(dry_run=False):
+                self.report('Stopped · ' + (merchant.failure or 'Check the shop before restarting'))
+                return True
+            if merchant.batches:
+                # A stable empty tray is required for every batch. If the HUD
+                # is readable too, a contradictory bag count needs inspection.
+                if before is not None and before > 0 and trip.active():
+                    after = bag_count(self.capture())
+                    if after is not None and after >= before:
+                        self.stop.wait(.6)
+                        after = bag_count(self.capture()) if trip.active() else None
+                        if after is None or after >= before:
+                            self.report('Stopped · Bag count did not decrease after sale')
+                            return True
+                self.sale_outcome = 'Sale complete'
+            else:
+                self.sale_outcome = 'No eligible fish'
+        elif trip.search_exhausted:
+            self.sale_outcome = 'Stall not found'
         else:
-            self.retry_sale_at = self.caught + 10
-            self.report('Seller not found · Returning to spawn before retry')
+            self.report('Stopped · ' + (trip.seller_failure or 'Could not verify the seller route'))
+            return True
 
-        # Seller approaches are local walking paths. Reset to a verified
-        # Travel spawn before handing control back to the normal pond route.
-        # The fishing route then uses its existing landmark/checkpoint system
-        # to walk from spawn to the selected pond.
+        # Never retry an uncertain transaction or turn a failed Travel check
+        # into an unrelated recovery trip. Only a clean miss can retry later.
+        self.sale_recording.in_shop = False
+        self.sale_progress = 0
+        self.report(self.sale_outcome + ' · Returning to ' + place)
         if not trip.active() or not trip.spawn(place):
             self.report('Stopped · Could not verify return to ' + place + ' spawn')
             return True
-        self.report('Spawn verified · Resuming pond route')
         self.arrived = False
-        self.travel_started = False
+        self.travel_started = True
         self.route_phase = None
         self.recovery_pending = self.returning = False
         self.route_failures = self.unproductive_casts = self.equip_failures = 0
         self.sale_interrupted = False
-        self.check_existing = True
-        if not completed:
-            return not self.request_recovery('Seller route failed')
-        return False
+        self.check_existing = False
+        if not found:
+            self.report(f'Seller not found · Retrying after {SALE_AT} more fish')
+        self.report('Spawn verified · Resuming shore route')
+        return self.travel_to_water()
 
     def fish(self):
         no_meter = 0
@@ -1477,19 +1481,7 @@ class FishingRun:
                     if self.travel_to_water():
                         return True
                     continue
-                if self.auto_sell and self.bag_checked != self.caught:
-                    count = bag_count(frame)
-                    if count is not None:
-                        self.bag_checked = self.caught
-                        # A bag that stops growing may have reached a lower capacity.
-                        self.unchanged = self.unchanged+1 if count == self.last_count else 0
-                        self.last_count = count
-                        due = count >= self.sale_floor or (count > 0 and self.unchanged >= 5)
-                        if due and not self.stop.wait(.12) and self.active():
-                            if bag_count(self.capture()) == count:
-                                self.sale_progress = SALE_AT
-                                self.report(f'Bag · {count} fish')
-                if self.auto_sell and self.sale_progress >= SALE_AT and self.caught >= self.retry_sale_at:
+                if self.selling_enabled and self.sale_progress >= SALE_AT:
                     if self.visit_stall():
                         return True
                     continue
@@ -1600,9 +1592,9 @@ class FishingRun:
         self.steps = self.recovery_attempts = self.route_failures = 0
         self.unproductive_casts = self.equip_failures = 0
         self.stow_checks = self.retrieval_failures = self.play_attempts = 0
-        self.bag_checked = -1
         self.report('Game resumed · Looking for the shore at ' + self.biome)
         return False
+
     def finish_bite(self, marker):
         self.line_out = False
         if self.reel():
@@ -2233,7 +2225,7 @@ class FishingRun:
         self.collect_pending = True
         started = time.monotonic()
         next_click = started
-        result_seen = False
+        result_seen = fish_seen = False
         visible_since = None
         while self.active():
             frame = self.capture()
@@ -2243,10 +2235,11 @@ class FishingRun:
                 return False
             if crate_prompt(frame):
                 if self.open_crate():
-                    result_seen = True
+                    fish_seen = False
                     break
                 return False
             card = catch_dialog(frame)
+            fish_seen = fish_seen or card
             if now - started > 16:
                 self.collect_pending = False
                 self.report('Checking for fishing controls')
@@ -2283,7 +2276,7 @@ class FishingRun:
             self.travel_started = False
             self.route_phase = None
             self.route_recoveries = 0
-        if self.auto_sell:
+        if self.selling_enabled and fish_seen:
             self.sale_progress += 1
         if self.diagnostics:
             self.save(self.capture(), f'{self.attempt}-bagged.png')
@@ -2354,11 +2347,14 @@ def _stall_word(ink, word):
     return bool(np.count_nonzero(bits.ravel() != expected) <= 42)
 
 
+def _shop_frame(rgb):
+    return (isinstance(rgb, np.ndarray) and rgb.ndim == 3 and rgb.shape[2] == 3
+            and rgb.dtype == np.uint8 and rgb.shape[0] >= 26 and rgb.shape[1] >= 26)
+
+
 def shop_prompt_point(rgb):
     """Return a verified click point inside the Shop / Sell banner, if visible."""
-    # Test doubles and transient capture failures may not be image arrays.
-    # Treat those frames as an absent prompt so the verified E fallback can run.
-    if not isinstance(rgb, np.ndarray) or rgb.ndim != 3 or rgb.shape[2] < 3:
+    if not _shop_frame(rgb):
         return None
     h, w = rgb.shape[:2]
     top = round(h * .38)
@@ -2453,7 +2449,7 @@ def _terms_match(first, second):
 
 def sale_confirmation(rgb, terms, target=None):
     """Confirm only the offer opened by this run with a matching quantity and price."""
-    if not terms or not isinstance(rgb,np.ndarray):
+    if not terms or not _shop_frame(rgb):
         return None
     h,w = rgb.shape[:2]
     r,g,b = rgb.transpose(2,0,1)
@@ -2488,6 +2484,8 @@ def sale_confirmation(rgb, terms, target=None):
 
 
 def stall_ui(rgb):
+    if not _shop_frame(rgb):
+        return None
     h, w = rgb.shape[:2]
     r, g, b = rgb.transpose(2, 0, 1)
     light = (r > 235) & (g > 218) & (b > 182)
@@ -2649,6 +2647,8 @@ def travel_ui(rgb):
     for name, (ys, xs) in rows.items():
         h = ys.stop - ys.start
         if gold[ys, xs].mean() > .65:
+            if current is not None:
+                return None
             current = name
             continue
         if name == 'Your house':
@@ -2663,10 +2663,12 @@ def travel_ui(rgb):
         teal = (r < 85) & (g > 105) & (g < 166) & (b >= 104) & (b < 193)
         # Lucky Waters uses a yellow card for both the current and a remote
         # destination. A visited one has the small "you are here" caption.
-        if current is None and lucky[ys, xs].mean() > .65 and teal.mean() < .03:
+        if lucky[ys, xs].mean() > .65 and teal.mean() < .03:
             caption = (r < 180) & (g < 158) & (b < 163)
             middle = caption[h // 3:2 * h // 3, h // 2:-h // 5]
             if middle.any(axis=0).mean() > .4:
+                if current is not None:
+                    return None
                 current = name
         labels, _ = ndimage.label(teal)
         for by, bx in ndimage.find_objects(labels):
@@ -2810,6 +2812,7 @@ def _bank_align(reference, current):
     y, x = np.ogrid[:h, :w]
     cy, cx = (h - 1) / 2, (w - 1) / 2
     dy, dx = np.ogrid[-6:7, -6:7]
+
     def spectrum(signature):
         valid = signature[:, :, 0] != -128
         data = np.where(valid[:, :, None], signature, 0).astype(np.float32)
@@ -2958,6 +2961,7 @@ class Merchant:
         self.staged = False
         self.tray_id = None
         self.failure = None
+        self.batches = 0
 
     def _park(self):
         # SetCursorPos alone need not move Roblox's rendered cursor. Keep
@@ -3021,14 +3025,17 @@ class Merchant:
                 return False
             if control == 'sell':
                 return (current['selected'] and current['batch'] and current['ready']
-                        and self._same_tray(current))
+                        and self._same_tray(current)
+                        and _terms_match(panel.get('terms'), current.get('terms')))
             if control == 'add':
                 return (current['selected'] and current['stock'] and self._clear(current)
                         and panel.get('add_label') == current.get('add_label'))
             if control == 'take_back':
                 return current['selected'] and current['batch'] and (
                     self.tray_id is None or self._same_tray(current))
-            return control == 'x' or not current['selected']
+            if control == 'x':
+                return self._clear(current)
+            return not current['selected']
 
         sent = self.trip.click_point(target, still_valid)
         label = panel.get('add_label', 'Add all') if control == 'add' else self.LABEL[control]
@@ -3049,28 +3056,35 @@ class Merchant:
             panel = stall_ui(frame)
             if panel:
                 return panel
-            if not has_shop_prompt(frame):
+            point = shop_prompt_point(frame)
+            if not point:
                 return self.trip.wait(stall_ui, 3)
             self.run.report(f'Fish stall · Opening shop ({attempt}/{self.LIMIT})')
-            point = shop_prompt_point(frame)
-            clicked = bool(point and self.trip.click_point(
-                point, lambda rgb: shop_prompt_point(rgb) is not None))
-            if clicked:
-                self._note('Clicked Shop / Sell prompt')
+
+            def same_prompt(rgb):
+                fresh = shop_prompt_point(rgb)
+                return fresh and max(abs(a-b) for a, b in zip(fresh, point)) <= 3
+
+            if self.trip.click_point(point, same_prompt):
+                self._note('Clicked Shop / Sell prompt', point)
                 panel = self.trip.wait(stall_ui, 1.35)
                 if panel:
                     return panel
-            # Some Roblox prompt configurations accept the keyboard binding
-            # rather than the banner click. Only send E if the click did not
-            # open the actual stall panel, then verify the panel again.
+            # A late opening panel, vanished prompt, or lost focus must
+            # never send E to another control.
             if not self.trip.active():
                 break
-            if not stall_ui(self.run.capture()):
-                self.trip.step('e', .11, False)
-                self._note('Pressed E fallback')
-                panel = self.trip.wait(stall_ui, 2.5)
-                if panel:
-                    return panel
+            frame = self.run.capture()
+            panel = stall_ui(frame)
+            if panel:
+                return panel
+            if not same_prompt(frame):
+                return self.trip.wait(stall_ui, 2.5)
+            self.trip.step('e', .11, False)
+            self._note('Pressed E fallback')
+            panel = self.trip.wait(stall_ui, 2.5)
+            if panel:
+                return panel
         return None
 
     def _select(self, panel):
@@ -3102,22 +3116,27 @@ class Merchant:
                 if not self.staged:
                     return None
                 # Cards can arrive before the selling price and button.
-                return self._panel(lambda ui: ui['batch'] and ui['ready'], 4)
+                return self._panel(lambda ui: ui['batch'] and ui['ready']
+                                   and ui.get('terms') and ui.get('tray_id'), 4)
             panel = self._panel(lambda ui: True, 1)
         return None
 
     def _confirm(self, terms, point):
         """Wait for the tray to clear. Never go back to Sell batch after this dialog."""
+        confirmed = False
         for attempt in range(1, self.LIMIT+1):
             if not self.trip.active():
                 return None
             self.run.report(f'Fish stall · Confirm sale ({attempt}/3)')
             sent = self.trip.click_point(point, lambda rgb: sale_confirmation(rgb, terms, point) == point)
+            confirmed = confirmed or sent
             self._note('Clicked confirmation' if sent else 'Skipped confirmation', point)
             if self.trip.active():
                 self._park()
             clear = self._panel(self._clear, 2 if attempt < self.LIMIT else 5)
             if clear:
+                if not confirmed:
+                    return None
                 self.run.stop.wait(.3)
                 return self._panel(self._clear, 1.5)
             if not self.trip.active() or not self.trip.wait(
@@ -3127,7 +3146,8 @@ class Merchant:
 
     def _sell(self, panel):
         self.tray_id = panel.get('tray_id')
-        if not self.tray_id:
+        terms = panel.get('terms')
+        if not self.tray_id or not terms:
             return None
         sent = False
         for attempt in range(1, self.LIMIT+1):
@@ -3143,11 +3163,12 @@ class Merchant:
                     return None
                 self.run.stop.wait(.2)
                 return self._panel(self._clear, 1)
-            if not current['ready'] or not self._same_tray(current):
+            if (not current['ready'] or not self._same_tray(current)
+                    or not _terms_match(terms, current.get('terms'))):
                 self._note('Tray changed or disabled. No further Sell clicks.')
                 return None
             self.run.report(f'Fish stall · Sell batch ({attempt}/3)')
-            sent = self._click(current, 'sell') or sent
+            sent = self._click(panel, 'sell') or sent
             # A disabled or replaced tray is never permission to click again.
             # Verify the same tray and price again after each response window.
             changed = False
@@ -3156,13 +3177,13 @@ class Merchant:
                 nonlocal changed
                 if self._clear(ui):
                     return True
-                if not self._same_tray(ui) or not ui['ready']:
+                if (not self._same_tray(ui) or not ui['ready']
+                        or not _terms_match(terms, ui.get('terms'))):
                     changed = True
                 return False
 
             clear = self._panel(observe, 1.65 if attempt < self.LIMIT else 5)
             if not clear and sent and self.trip.active():
-                terms = panel.get('terms')
                 confirm = sale_confirmation(self.run.capture(), terms)
                 if confirm:
                     return self._confirm(terms, confirm)
@@ -3195,17 +3216,20 @@ class Merchant:
         return False
 
     def _close(self):
+        def closed(rgb):
+            return has_shop_prompt(rgb) and not stall_ui(rgb)
+
         for _ in range(self.LIMIT):
             if not self.trip.active():
                 return False
             self._park()
             frame = self.run.capture()
-            if has_shop_prompt(frame):
+            if closed(frame):
                 return True
             panel = stall_ui(frame)
-            if panel and not panel['batch']:
+            if panel and self._clear(panel):
                 self._click(panel, 'x')
-            if self.trip.wait(has_shop_prompt, 1.5):
+            if self.trip.wait(closed, 1.5):
                 return True
         return False
 
@@ -3214,8 +3238,9 @@ class Merchant:
         panel = self._open()
         if not panel:
             return self._fail('Could not recognize the open shop')
+        self.run.report('Fish stall · Shop verified')
         panel = self._select(panel)
-        batches = 0
+        self.batches = 0
         while panel and self.trip.active():
             if not panel['stock']:
                 # A redraw between batches can briefly hide all item cards.
@@ -3224,6 +3249,8 @@ class Merchant:
                 if not panel:
                     break
                 if not panel['stock']:
+                    if panel.get('add'):
+                        return self._fail('Could not verify empty inventory')
                     self.run.report('Fish stall · No eligible fish left to sell')
                     return True
             self.tray_id = None
@@ -3238,8 +3265,8 @@ class Merchant:
                 return self._fail('Sale not confirmed · Check the tray')
             self.staged = False
             self.tray_id = None
-            batches += 1
-            self.run.report(f'Fish stall · Batch {batches} cleared')
+            self.batches += 1
+            self.run.report(f'Fish stall · Batch {self.batches} cleared')
         return self._fail('Sell tab or empty tray not confirmed')
 
     def trade(self, dry_run=True):
@@ -3380,7 +3407,8 @@ class Trip:
         def verified(rgb):
             ui = travel_ui(rgb)
             p = ui and ui['places'].get(place)
-            return p and max(abs(x-y) for x,y in zip(p, menu['places'][place])) <= 3
+            return (p and ui['current'] == menu['current']
+                    and max(abs(x-y) for x,y in zip(p, menu['places'][place])) <= 3)
         self.run.report('Travel · '+place)
         if not self.click_point(menu['places'][place],verified):
             # No input was sent. Move clear and reacquire once.
@@ -3453,7 +3481,7 @@ class Trip:
         frame = self.run.capture()
         if travel_ui(frame):
             self.step('t', .085, False)
-        return bool(self.wait(lambda rgb: rod_slot(rgb) is not None, 2.2))
+        return bool(self.wait(lambda rgb: rod_slot(rgb) is not None and not travel_ui(rgb), 2.2))
 
     def reset_route(self):
         """Read each landing from Travel. Never start walking on a stale Go click."""
@@ -3517,13 +3545,14 @@ class Trip:
             return False
         landed = self.open_map()
         return bool(landed and landed['current'] == place and self.back_to_game())
+
     def locate(self, place, label=None):
         """Identify a spawn or the chosen bank, correcting camera yaw in place."""
         data = shore_data()
         self.run.report('Checking landmarks · ' + place)
         self.verified_landmark = False
-        # Check the actual casting view before changing pitch or zoom.
         if label and self.active():
+            # Check the actual casting view before changing pitch or zoom.
             frame = self.run.capture()
             score, dx, dy = endpoint_offset(data['ready_'+label],frame)
             threshold = .67 if label == 'creeklocal' else .79
@@ -3601,8 +3630,16 @@ class Trip:
         return None
 
     def spawn(self, place):
-        """The seller's route starts at a fresh spawn."""
-        return self.jump(place) and self.locate(place) == 'spawn'
+        """Verify a fresh landing, or the local spawn if no detour is open."""
+        menu = self.open_map()
+        if not menu or not menu['current'] or not self.active():
+            return False
+        if menu['current'] == place and not menu['places']:
+            if not self.back_to_game():
+                return False
+        elif not self.jump(place, menu):
+            return False
+        return self.active() and self.locate(place) == 'spawn'
 
     def adjust_walk(self, landmark, frame):
         """Trim drift between legs, using a measured displacement only."""
@@ -3728,39 +3765,63 @@ class Trip:
 
 
     def find_stall(self):
-        """Find the seller for the selected area; never assume Ice Lake is open."""
+        """Resolve the area before trusting even an already visible prompt."""
+        self.search_exhausted = False
+        self.seller_failure = None
+
+        def fail(message):
+            self.seller_failure = message
+            self.run.report(message)
+            return False
+
+        if not self.active():
+            return False
+        place = self.run.biome
+        if not supports_selling(place):
+            return fail('Seller unavailable · Choose Town, Creek Woods or The Marsh')
+        self.run.report('Checking seller area on Travel')
+        menu = self.open_map()
+        if not menu or not self.active():
+            return fail('Could not read Travel')
+        current = menu.get('current')
+        if not current or (current, False) not in ROUTES:
+            self.back_to_game()
+            return fail('Could not confirm the current area')
+        if place == 'Current spot':
+            place = current
+        seller = SELLERS.get(place)
+        if not seller or (place, False) not in ROUTES:
+            self.back_to_game()
+            return fail('Seller unavailable · Choose Town, Creek Woods or The Marsh')
+        self.run.report(f'Looking for {seller} · {place.title()}')
+        if current != place:
+            if place not in menu['places']:
+                self.back_to_game()
+                return fail('Seller unavailable · ' + place + ' is locked')
+            if not self.jump(place, menu):
+                return fail('Could not verify Travel to ' + place)
+        elif not self.back_to_game():
+            return fail('Could not close Travel')
+        self.run.biome = place
+
+        def found():
+            self.run.report('Found ' + seller + ' · Shop / Sell prompt verified')
+            return True
+
         if not self.active():
             return False
         if has_shop_prompt(self.run.capture()):
-            return True
-        names = {'Town': 'Biscuit', 'Creek woods': 'Hazel', 'The marsh': 'Tansy'}
-        place = self.run.biome
-        if place == 'Current spot':
-            menu = self.open_map()
-            place = menu.get('current') if menu else None
-            if not menu or place not in names or not self.back_to_game():
-                return False
-            self.run.biome = place
-        seller = names.get(place)
-        if not seller or (place, False) not in ROUTES:
-            self.run.report('Seller unavailable · Choose Town, Creek Woods or The Marsh')
-            return False
-        menu = self.open_map()
-        if not menu or not self.active():
-            return False
-        if menu['current'] != place:
-            if place not in menu['places']:
-                self.run.report('Seller unavailable · ' + place + ' is locked')
-                return False
-            if not self.jump(place, menu):
-                return False
-        elif not self.back_to_game():
-            return False
-        if not self.locate(place):
-            self.run.report('Seller route paused · Could not verify ' + place + ' spawn')
-            return False
+            return found()
+        # A normal sale starts on the shore. If it isn't already the spawn,
+        # use Travel to reset there before making any local movement.
+        if self.locate(place) != 'spawn':
+            if (current != place or not menu['places'] or not self.active()
+                    or rod_slot(self.run.capture()) is None or not self.spawn(place)):
+                return fail('Seller route paused · Could not verify ' + place + ' spawn')
         if not self.active() or rod_slot(self.run.capture()) is None:
-            return False
+            return fail('Seller route paused · Fishing controls missing')
+        if has_shop_prompt(self.run.capture()):
+            return found()
         recording = getattr(self.run, 'sale_recording', None)
         if recording:
             recording.in_shop = True
@@ -3775,22 +3836,25 @@ class Trip:
                     return False
                 self.step(key, duration, False)
                 if self.wait(has_shop_prompt, .55):
-                    self.run.report('Found ' + seller + ' · Shop verified')
-                    return True
+                    return found()
                 if not self.active() or rod_slot(self.run.capture()) is None:
                     return False
                 self.step(''.join(self.REVERSE[ch] for ch in key), duration, False)
                 if self.wait(has_shop_prompt, .2):
-                    return True
+                    return found()
+                if not self.active():
+                    return False
                 # Confirm the camera still sees the same area's spawn heading
                 # before beginning another probe. If the character was blocked,
                 # displaced, or the scene changed, stop rather than expanding
                 # the search into an unverified part of the map.
                 frame = self.run.capture()
+                if rod_slot(frame) is None:
+                    return fail('Seller route paused · Fishing controls missing')
                 angle, quality = heading(shore_data()['heading_'+place], frame)
                 if quality < .58 or abs(angle) > 22:
-                    self.run.report('Seller search stopped · Spawn alignment lost')
-                    return False
+                    return fail('Seller search stopped · Spawn alignment lost')
+            self.search_exhausted = True
             self.run.report('Seller not found · ' + seller + ' · Safe search ended')
             return False
         finally:
@@ -4831,11 +4895,7 @@ class App:
                 message = detail.strip()
             else:
                 total = int(count[7:])
-                if self.get('advanced') and self.get('auto_sell'):
-                    self.sale_progress += max(0, total - self.caught)
                 self.caught = total
-        if message == 'Sale complete':
-            self.sale_progress = 0
         self.paused = message.startswith('Paused')
         if self.status.get() == message:
             return False
@@ -4876,6 +4936,9 @@ class App:
                     return
             elif self.record(event):
                 refresh = True
+        if self.running and self.run.auto_sell and self.sale_progress != self.run.sale_progress:
+            self.sale_progress = self.run.sale_progress
+            refresh = True
         if finished:
             self.worker = None
             self.run = None

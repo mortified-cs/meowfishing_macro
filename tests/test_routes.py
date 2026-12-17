@@ -113,7 +113,7 @@ class RouteTests(unittest.TestCase):
                     self.assertTrue(trip.find_stall())
                 trip.locate.assert_called_once_with(place)
                 trip.step.assert_called_once_with("w", .42, False)
-                run._report.assert_any_call("Found " + seller + " · Shop verified")
+                run._report.assert_any_call("Found " + seller + " · Shop / Sell prompt verified")
 
     def test_seller_search_reverses_probe_and_stops_if_alignment_is_lost(self):
         run = self.session("Town", "Town")
@@ -162,7 +162,7 @@ class RouteTests(unittest.TestCase):
             self.assertTrue(trip.find_stall())
         self.assertEqual(run.biome, "Town")
         trip.locate.assert_called_once_with("Town")
-        run._report.assert_any_call("Found Biscuit · Shop verified")
+        run._report.assert_any_call("Found Biscuit · Shop / Sell prompt verified")
 
     def test_locked_area_seller_is_not_searched_or_teleported(self):
         run = self.session("Creek woods", "Town")
@@ -183,6 +183,181 @@ class RouteTests(unittest.TestCase):
         trip.open_map.assert_not_called()
         run._report.assert_called_with(
             "Seller unavailable · Choose Town, Creek Woods or The Marsh")
+
+    def sale_session(self, selection="Town", current="Town"):
+        run = self.session(selection, current)
+        run.auto_sell = True
+        run.caught = run.sale_progress = 10
+        run.arrived = True
+        run.route_phase = ("stale", 1)
+        run.last_target = (.6, .3)
+        trip = run.trip
+        trip.locate = Mock(return_value="spawn")
+        trip.step = Mock()
+        trip.wait = Mock(side_effect=lambda detect, timeout: detect(run.capture()))
+        merchant = Mock(batches=1)
+        merchant.trade.return_value = True
+        recorder = Mock(enabled=True)
+        overrides = patch.dict(env, SaleRecording=lambda: recorder, Merchant=lambda _: merchant,
+                               has_shop_prompt=lambda _: True, rod_slot=lambda _: True,
+                               bag_count=lambda _: None)
+        overrides.start()
+        self.addCleanup(overrides.stop)
+        return run, trip, merchant, recorder
+
+    def test_sell_from_shore_resets_spawn_and_reacquires_own_route(self):
+        for area, via in (("Town", "The marsh"), ("Creek woods", "Town"), ("The marsh", "Town")):
+            with self.subTest(area=area):
+                run, trip, merchant, recording = self.sale_session("Current spot", area)
+                trip.locate.side_effect = [None, "spawn", "spawn"]
+                with patch.dict(env, has_shop_prompt=lambda _: trip.step.called,
+                                bag_count=Mock(side_effect=[18, 3])):
+                    self.assertFalse(run.visit_stall())
+                self.assertEqual(trip.travel, [via, area, via, area])
+                self.assertEqual(trip.locate.call_count, 3)
+                merchant.trade.assert_called_once_with(dry_run=False)
+                trip.navigate.assert_called_once_with(area, False)
+                self.assertTrue(run.arrived)
+                self.assertFalse(run.sale_interrupted or run.recovery_pending)
+                self.assertEqual((run.sale_progress, run.caught), (0, 10))
+                self.assertIsNone(run.last_target)
+                recording.finish.assert_called_once_with("Sale complete")
+
+    def test_existing_prompt_cannot_bypass_destination_or_landing_checks(self):
+        for current, selection, buttons in [
+                ("Town", "Creek woods", {}), (None, "Town", {"Town": (2, 2)}),
+                ("Ice lake", "Current spot", {"Town": (2, 2)}),
+                ("Town", "Current spot", None)]:
+            with self.subTest(current=current, selection=selection, buttons=buttons):
+                run, trip, merchant, recording = self.sale_session(selection, current)
+                trip.open_map = Mock(return_value=None if buttons is None else
+                                     dict(current=current, places=buttons))
+                self.assertTrue(run.visit_stall())
+                self.assertEqual(trip.travel, [])
+                trip.locate.assert_not_called()
+                trip.step.assert_not_called()
+                merchant.trade.assert_not_called()
+                trip.navigate.assert_not_called()
+                self.assertEqual(run.sale_progress, 10)
+                recording.finish.assert_called_once_with("Sale interrupted")
+
+    def test_go_to_named_seller_requires_correct_landing_even_with_prompt(self):
+        for drop in (True, False):
+            with self.subTest(drop=drop):
+                run, trip, merchant, _ = self.sale_session("Creek woods", "Town")
+                trip.drop = "Creek woods" if drop else None
+                self.assertEqual(run.visit_stall(), drop)
+                self.assertEqual(trip.travel[0], "Creek woods")
+                self.assertEqual(merchant.trade.called, not drop)
+                self.assertEqual(trip.navigate.called, not drop)
+                if drop:
+                    self.assertEqual(trip.travel, ["Creek woods"])
+
+    def test_failed_sale_or_unchanged_bag_never_resumes_fishing(self):
+        for traded in (True, False):
+            with self.subTest(traded=traded):
+                run, trip, merchant, recording = self.sale_session()
+                merchant.trade.return_value = traded
+                merchant.failure = "Unverified sale"
+                with patch.dict(env, bag_count=lambda _: 23):
+                    self.assertTrue(run.visit_stall())
+                self.assertEqual(trip.travel, [])
+                self.assertTrue(run.sale_interrupted)
+                self.assertEqual(run.sale_progress, 10)
+                trip.navigate.assert_not_called()
+                recording.finish.assert_called_once_with("Sale interrupted")
+
+    def test_return_failure_after_sale_never_trades_twice(self):
+        run, trip, merchant, recording = self.sale_session()
+        trip.drop = "Town"
+        self.assertTrue(run.visit_stall())
+        self.assertEqual(trip.travel, ["The marsh", "Town"])
+        self.assertEqual(run.sale_progress, 0)
+        self.assertTrue(run.sale_interrupted)
+        trip.navigate.assert_not_called()
+        self.assertFalse(run.visit_stall())
+        merchant.trade.assert_called_once()
+        recording.finish.assert_called_once_with("Sale complete")
+
+    def test_sale_cancelled_mid_detour_sends_no_more_input(self):
+        for interrupt in ("pause", "stop"):
+            with self.subTest(interrupt=interrupt):
+                run, trip, merchant, _ = self.sale_session()
+                trip.interrupt = interrupt
+                trip.locate.return_value = None
+                with patch.dict(env, has_shop_prompt=lambda _: False):
+                    self.assertTrue(run.visit_stall())
+                self.assertEqual(trip.travel, ["The marsh"])
+                trip.step.assert_not_called()
+                merchant.trade.assert_not_called()
+                trip.navigate.assert_not_called()
+
+    def test_exhausted_search_returns_once_and_waits_ten_more_fish(self):
+        run, trip, merchant, recording = self.sale_session()
+        with patch.dict(env, has_shop_prompt=lambda _: False, heading=lambda *_: (0, .9)):
+            self.assertFalse(run.visit_stall())
+        self.assertEqual(trip.step.call_count, 24)
+        self.assertEqual(trip.travel, ["The marsh", "Town"])
+        trip.navigate.assert_called_once_with("Town", False)
+        merchant.trade.assert_not_called()
+        recording.finish.assert_called_once_with("Stall not found")
+        self.assertEqual(run.sale_progress, 0)
+        self.assertFalse(run.recovery_pending)
+        self.assertFalse(run.visit_stall())
+        self.assertEqual(trip.step.call_count, 24)
+
+    def test_only_ten_collected_fish_trigger_each_sale(self):
+        run = self.fishing_session()
+        run.auto_sell = True
+        run.check_existing = False
+        run.reel = Mock(return_value=True)
+        run.remember_spot = run.move = run.click = Mock()
+        run.cast = Mock(return_value=(True, True))
+        run.wait_for_bite = Mock(return_value=(.5, .4))
+        run.capture = Mock(return_value="game")
+        run.open_crate = Mock(return_value=True)
+        visits = []
+
+        def collect(marker):
+            # The crate counts in the session total, never toward a sale.
+            run.capture.side_effect = (["crate"] if run.caught == 5
+                                       else ["card", "card", "game", "game"])
+            self.assertTrue(run.collect())
+            run.capture.side_effect = None
+
+        def visit():
+            visits.append(run.caught)
+            run.sale_progress = 0
+            return len(visits) == 2
+
+        run.finish_bite = collect
+        run._visit_stall = visit
+        clock = Mock(monotonic=Mock(side_effect=range(500)))
+        bag = Mock(return_value=900)
+        with patch.dict(env, time=clock, rod_slot=lambda _: True, bag_count=bag,
+                        bounds=lambda _: (0, 0, 800, 600), title_play_target=lambda _: None,
+                        catch_dialog=lambda f: f == "card", crate_prompt=lambda f: f == "crate",
+                        SaleRecording=Mock()):
+            self.assertTrue(run.fish())
+        self.assertEqual(visits, [11, 21])
+        self.assertEqual(run.cast.call_count, 21)
+        run.open_crate.assert_called_once()
+        bag.assert_not_called()
+
+    def test_never_sell_in_simple_disabled_unsupported_or_mid_cast(self):
+        for reason in ("simple", "disabled", "unsupported", "line_out", "collect_pending",
+                       "retract_pending", "sale_interrupted"):
+            with self.subTest(reason=reason):
+                run, trip, merchant, _ = self.sale_session()
+                if reason == "disabled":
+                    run.auto_sell = False
+                elif reason == "unsupported":
+                    run.biome = "Ice lake"
+                else:
+                    setattr(run, reason, True)
+                self.assertFalse(run.visit_stall())
+                self.assertEqual(trip.readings, [])
+                merchant.trade.assert_not_called()
 
     def test_marsh_roof_does_not_join_hotbar_slots(self):
         # Reproduce the alignment where the roof fills the exact gap between

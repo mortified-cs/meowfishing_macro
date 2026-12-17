@@ -35,6 +35,8 @@ class Shop(macro["Trip"]):
         self.after_sell = after_sell
         self.tray = self.clear_at = None
         self.actions = []
+        self.prompt_clicks = 0
+        self.terms = (1, [np.ones((16, 12), bool), np.eye(16, 12, dtype=bool)])
 
     def active(self):
         return not self.paused
@@ -59,6 +61,7 @@ class Shop(macro["Trip"]):
         staged = self.tray is not None
         stock = self.selected and self.batches > int(staged)
         return dict(selected=self.selected, stock=stock, batch=staged, ready=staged,
+                    terms=self.terms if staged else None,
                     tray_id=self.tray, scale=1.0, x=(1547, 56), tab=(660, 57),
                     add=(460, 141) if stock else None,
                     sell=(1194, 701) if self.selected else None,
@@ -69,6 +72,10 @@ class Shop(macro["Trip"]):
         panel = self.capture()
         if not self.active() or not verify(panel):
             return False
+        if panel == "prompt":
+            self.prompt_clicks += 1
+            self.open = True
+            return True
         controls = ("x", "tab", "add", "sell", "take_back")
         name = min((n for n in controls if panel[n]),
                    key=lambda n: sum((a-b)**2 for a, b in zip(panel[n], point)))
@@ -99,7 +106,7 @@ class Shop(macro["Trip"]):
     def trade(self, dry_run=False):
         clock = SimpleNamespace(monotonic=lambda: self.now)
         with patch.dict(env, time=clock, stall_ui=lambda f: f if isinstance(f, dict) else None,
-                        has_shop_prompt=lambda f: f == "prompt"):
+                        shop_prompt_point=lambda f: (10, 10) if f == "prompt" else None):
             return Merchant(self).trade(dry_run=dry_run)
 
 
@@ -185,6 +192,71 @@ class ShopTests(unittest.TestCase):
         shop.tray = (b"already loaded", 0)
         self.assertFalse(shop.trade())
         self.assertEqual(shop.actions, ["tab"])
+
+    def test_unreadable_offer_and_price_change_prevent_sell(self):
+        for when in ("missing", "settling", "hover"):
+            with self.subTest(when=when):
+                shop = Shop()
+                capture = shop.capture
+                clicks = shop.click_point
+                seen = 0
+
+                def frame():
+                    nonlocal seen
+                    panel = capture()
+                    if isinstance(panel, dict) and panel["batch"]:
+                        seen += 1
+                        if when == "missing":
+                            panel["terms"] = None
+                        elif when == "settling" and seen >= 3:
+                            panel["terms"] = (1, [shop.terms[1][0], ~shop.terms[1][1]])
+                    return panel
+
+                def click(point, verify):
+                    if when == "hover" and shop.tray and point[1] == 701:
+                        changed = capture()
+                        changed["terms"] = (1, [shop.terms[1][0], ~shop.terms[1][1]])
+                        self.assertFalse(verify(changed))
+                        return False
+                    return clicks(point, verify)
+
+                shop.run.capture, shop.click_point = frame, click
+                self.assertFalse(shop.trade())
+                self.assertEqual(shop.prompt_clicks, 1)
+                self.assertNotIn("sell", shop.actions)
+                self.assertIn("take_back", shop.actions)
+
+    def test_no_confirmation_credit_for_skipped_click(self):
+        trip = Shop()
+        trip.open = trip.selected = True
+        trip.click_point = Mock(return_value=False)
+        with patch.dict(env, time=SimpleNamespace(monotonic=lambda: trip.now),
+                        stall_ui=lambda f: f):
+            self.assertIsNone(Merchant(trip)._confirm(trip.terms, (12, 34)))
+        trip.click_point.assert_called_once()
+
+    def test_unverified_close_fails_even_after_tray_clears(self):
+        shop = Shop()
+        click = shop.click_point
+
+        def stuck(point, verify):
+            if point[1] == 56:
+                return False
+            return click(point, verify)
+
+        shop.click_point = stuck
+        self.assertFalse(shop.trade())
+        self.assertTrue(shop.open)
+        self.assertEqual(shop.actions, ["tab", "add", "sell"])
+
+    def test_preexisting_tray_is_not_closed_on_hover(self):
+        shop = Shop()
+        shop.open = shop.selected = True
+        clear = shop.capture()
+        shop.tray = (b"new tray", 0)
+        with patch.dict(env, stall_ui=lambda f: f):
+            self.assertFalse(Merchant(shop)._click(clear, "x"))
+        self.assertEqual(shop.actions, [])
 
     def test_preview_never_sells(self):
         for flag in (True, None, 0):
@@ -315,7 +387,7 @@ class UpdatedShopTests(unittest.TestCase):
                 trip.open = trip.selected = True
                 trip.tray = (b"fish", 12)
                 panel = trip.capture()
-                panel["terms"] = "original"
+                original = panel["terms"]
                 merchant = Merchant(trip)
                 dialog = "confirmation"
                 def click(point, verify):
@@ -329,7 +401,7 @@ class UpdatedShopTests(unittest.TestCase):
                             trip.tray = None
                     return True
                 def confirm(frame, terms, point=None):
-                    if frame == dialog and terms == "original":
+                    if frame == dialog and terms is original:
                         return (1222,743)
                 trip.run.capture = lambda: dialog if trip.actions and trip.tray else trip.capture()
                 trip.click_point = click
@@ -352,6 +424,70 @@ class UpdatedShopTests(unittest.TestCase):
         self.assertFalse(matches(original,(2,[number,zero,number,None,number])))
         self.assertFalse(matches(original,(2,[number,zero,number,number,zero])))
 
+
+    def test_prompt_point_from_pixels_requires_title_key_and_icon(self):
+        # Reconstruct only the known banner anchors, without a game capture.
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        tile = frame[450:585, 353:927]
+        tile[:] = (250, 241, 219)
+        tile[24:111, 29:115] = (230, 175, 74)
+        tile[30:105, 474:550] = 0
+        for name, x, y, scale, color in [
+                ("Shop / Sell", 160, 52, (4, 10), 0), ("E", 500, 52, (4, 1), 255)]:
+            bits = np.frombuffer(bytes.fromhex(macro["_STALL_WORDS"][name]), np.uint8)
+            mask = np.kron(np.unpackbits(bits).reshape(8, 24), np.ones(scale, bool))
+            tile[y:y+mask.shape[0], x:x+mask.shape[1]][mask.astype(bool)] = color
+        point = macro["shop_prompt_point"]
+        self.assertEqual(point(frame), (638, 518))
+        for left, right in [(29, 115), (120, 447), (487, 537)]:
+            damaged = frame.copy()
+            damaged[470:560, 353+left:353+right] = (250, 241, 219)
+            self.assertIsNone(point(damaged))
+        for invalid in (None, np.zeros((0, 0, 3), np.uint8), np.zeros((100, 100), np.uint8),
+                        np.zeros((720, 1280, 4), np.uint8)):
+            self.assertIsNone(point(invalid))
+            self.assertIsNone(macro["stall_ui"](invalid))
+
+    def test_no_e_after_vanished_or_moved_prompt_focus_loss_or_late_open(self):
+        for result in ("gone", "moved", "paused", "late"):
+            with self.subTest(result=result):
+                trip = Shop()
+                trip.step = Mock()
+                panel = {"selected": False}
+
+                def click(point, verify):
+                    self.assertTrue(verify("prompt"))
+                    self.assertFalse(verify("moved"))
+                    trip.paused = result == "paused"
+                    trip.run.capture = Mock(return_value=panel if result == "late" else result)
+                    return False
+
+                trip.click_point = Mock(side_effect=click)
+                with patch.dict(env, time=SimpleNamespace(monotonic=lambda: trip.now),
+                                stall_ui=lambda frame: panel if frame is panel else None,
+                                shop_prompt_point=lambda f: (10, 10) if f == "prompt" else
+                                (90, 10) if f == "moved" else None):
+                    self.assertEqual(Merchant(trip)._open(), panel if result == "late" else None)
+                trip.step.assert_not_called()
+                trip.click_point.assert_called_once()
+
+    def test_click_accepted_but_no_panel_uses_e_and_verifies_panel(self):
+        for opens in (True, False):
+            with self.subTest(opens=opens):
+                trip = Shop()
+                order = []
+                trip.click_point = Mock(side_effect=lambda *args: order.append("click") or True)
+
+                def press(key, duration, record):
+                    order.append(key)
+                    trip.open = opens
+
+                trip.step = press
+                with patch.dict(env, time=SimpleNamespace(monotonic=lambda: trip.now),
+                                stall_ui=lambda frame: frame if isinstance(frame, dict) else None,
+                                shop_prompt_point=lambda f: (10, 10) if f == "prompt" else None):
+                    self.assertEqual(bool(Merchant(trip)._open()), opens)
+                self.assertEqual(order, ["click", "e"] * (1 if opens else Merchant.LIMIT))
 
     def test_shop_prompt_click_opens_panel_without_e_fallback(self):
         trip = Shop()
