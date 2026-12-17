@@ -1494,9 +1494,11 @@ class FishingRun:
                     continue
                 if self.biome != 'Current spot':
                     if not self.arrived or (self.return_to_spot and self.recovery_attempts >= 3):
-                        no_meter = 0                        if self.travel_to_water():
+                        no_meter = 0
+                        if self.travel_to_water():
                             return True
-                        continue                    # A coastal location can show two different bodies of water.
+                        continue
+                    # A coastal location can show two different bodies of water.
                     # The route's own target keeps casts on the selected side.
                     self.aim = self.default_aim
                     if self.recovery_attempts:
@@ -2498,7 +2500,8 @@ def stall_ui(rgb):
 
         selected = (_stall_word(ink[116:169, 21:154], 'YOURS') and
                     _stall_word(ink[115:168, 806:972], 'SELLING'))
-        # Locate Select all or Add all by its own text. An adjacent filter or an additional        # inventory button can move the label inside the left column.
+        # Locate Select all or Add all by its own text. An adjacent filter or an additional
+        # inventory button can move the label inside the left column.
         add_all = None
         add_label = 'Add all'
         if selected:
