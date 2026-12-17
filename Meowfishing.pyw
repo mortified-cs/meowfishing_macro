@@ -997,7 +997,8 @@ class SaleRecording:
         self.note(status)
         self.in_shop = False
 
-class FishingRun:    def __init__(self, hwnd, aim, stop, report, diagnostics, christmas=None):
+class FishingRun:
+    def __init__(self, hwnd, aim, stop, report, diagnostics, christmas=None):
         self.hwnd = hwnd
         self.christmas = christmas if christmas is not None else threading.Event()
         self.next_idle_cast = None
@@ -1198,7 +1199,8 @@ class FishingRun:    def __init__(self, hwnd, aim, stop, report, diagnostics, ch
                 try:
                     if starting:
                         starting = False
-                        self.prepare_screen()                        if not self.active():
+                        self.prepare_screen()
+                    if not self.active():
                             continue
                     if self.sale_interrupted:
                         self.report('Stopped · Check the shop before restarting')
@@ -2395,7 +2397,8 @@ def _sale_terms(ink, question=False):
     spans = ndimage.binary_closing(ink.any(axis=0), np.ones(8, bool))
     words = [ink[:, span] for span, in ndimage.find_objects(ndimage.label(spans)[0])]
     if (len(words) != 5 or not _stall_word(words[0], 'Sell batch')
-            or not _stall_word(words[2], 'fish')):        return None
+            or not _stall_word(words[2], 'fish')):
+        return None
     if question and not _stall_word(words[3], 'for'):
         return None
 
@@ -2490,7 +2493,8 @@ def stall_ui(rgb):
         if sell_tab is None or not _stall_word(ink[32:82, 1522:1572], 'Close'):
             continue
 
-        def point(x, y):            return (cols.start + round(x * width / 1604), rows.start + round(y * height / 786))
+        def point(x, y):
+            return (cols.start + round(x * width / 1604), rows.start + round(y * height / 786))
 
         selected = (_stall_word(ink[116:169, 21:154], 'YOURS') and
                     _stall_word(ink[115:168, 806:972], 'SELLING'))
@@ -2987,12 +2991,14 @@ class Merchant:
         return header == current_header and (names ^ current_names).bit_count() <= 6
 
     def _click(self, panel, control):
-        point = panel.get(control)        if not point or not self.trip.active():
+        point = panel.get(control)
+        if not point or not self.trip.active():
             return False
         # Keep the cursor beyond the label used for the post-hover check.
         scale = panel['scale']
         offsets = {'tab': 68, 'add': 61, 'take_back': 74, 'sell': 260, 'x': 30}
-        if panel.get('add_label') == 'Select all':            offsets['add'] = 73
+        if panel.get('add_label') == 'Select all':
+            offsets['add'] = 73
         target = point[0] + round(offsets[control] * scale), point[1]
 
         def still_valid(rgb):
@@ -4789,7 +4795,8 @@ class App:
             messagebox.showinfo('Installing update',
                                 'Meowfishing will restart when setup finishes.', parent=self.root)
             return
-        self.halt()        self.quit_hotkeys.set()
+        self.halt()
+        self.quit_hotkeys.set()
         if self.worker:
             self.worker.join()
         self.root.destroy()
