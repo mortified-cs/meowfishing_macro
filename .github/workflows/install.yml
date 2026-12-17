@@ -2,7 +2,7 @@ name: Install checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/multi-area-selling]
     paths-ignore: ["**.md"]
   workflow_dispatch:
     inputs:
