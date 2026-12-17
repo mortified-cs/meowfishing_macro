@@ -2348,10 +2348,9 @@ def _stall_word(ink, word):
     return bool(np.count_nonzero(bits.ravel() != expected) <= 42)
 
 
-def has_shop_prompt(rgb):
+def shop_prompt_point(rgb):
+    """Return a verified click point inside the Shop / Sell banner, if visible."""
     h, w = rgb.shape[:2]
-    # Leave room for the event timer above the hotbar. Verify the key,
-    # gold icon and title so a timer alone cannot trigger a shop action.
     top = round(h * .38)
     patch = rgb[top:round(h * .95)]
     r, g, b = patch.transpose(2, 0, 1)
@@ -2368,8 +2367,14 @@ def has_shop_prompt(rgb):
         icon = tile[24:111, 29:115]
         gold = (icon[:, :, 0] > 194) & (icon[:, :, 1] > 115) & (icon[:, :, 2] < 142)
         if gold.mean() > .2 and _stall_word(title, 'Shop / Sell') and _stall_word(key, 'E'):
-            return True
-    return False
+            # Click the center of the title, away from the E key badge.
+            return (cols.start + round(width * 285 / 574),
+                    top + rows.start + round(height * 68 / 135))
+    return None
+
+
+def has_shop_prompt(rgb):
+    return shop_prompt_point(rgb) is not None
 
 
 def _sell_tab_center(ink):
@@ -3033,12 +3038,26 @@ class Merchant:
                 return panel
             if not has_shop_prompt(frame):
                 return self.trip.wait(stall_ui, 3)
-            self.run.report(f'Fish stall · Opening shop ({attempt}/3)')
-            self.trip.step('e', .11, False)
-            self._note('Pressed E')
-            panel = self.trip.wait(stall_ui, 2.5)
-            if panel:
-                return panel
+            self.run.report(f'Fish stall · Opening shop ({attempt}/{self.LIMIT})')
+            point = shop_prompt_point(frame)
+            clicked = bool(point and self.trip.click_point(
+                point, lambda rgb: shop_prompt_point(rgb) is not None))
+            if clicked:
+                self._note('Clicked Shop / Sell prompt')
+                panel = self.trip.wait(stall_ui, 1.35)
+                if panel:
+                    return panel
+            # Some Roblox prompt configurations accept the keyboard binding
+            # rather than the banner click. Only send E if the click did not
+            # open the actual stall panel, then verify the panel again.
+            if not self.trip.active():
+                break
+            if not stall_ui(self.run.capture()):
+                self.trip.step('e', .11, False)
+                self._note('Pressed E fallback')
+                panel = self.trip.wait(stall_ui, 2.5)
+                if panel:
+                    return panel
         return None
 
     def _select(self, panel):
