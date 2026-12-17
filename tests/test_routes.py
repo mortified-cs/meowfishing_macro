@@ -131,6 +131,39 @@ class RouteTests(unittest.TestCase):
                          [("w", .42), ("s", .42)])
         run._report.assert_any_call("Seller search stopped · Spawn alignment lost")
 
+    def test_seller_search_requires_verified_spawn_before_walking(self):
+        run = self.session("Town", "Town")
+        trip = run.trip
+        trip.open_map = Mock(return_value={"current": "Town", "places": {}})
+        trip.back_to_game = Mock(return_value=True)
+        trip.locate = Mock(return_value=None)
+        trip.step = Mock()
+        with patch.dict(env, has_shop_prompt=lambda frame: False, rod_slot=lambda frame: True):
+            self.assertFalse(trip.find_stall())
+        trip.locate.assert_called_once_with("Town")
+        trip.step.assert_not_called()
+        run._report.assert_called_with("Seller route paused · Could not verify Town spawn")
+
+    def test_current_spot_resolves_to_supported_travel_area(self):
+        run = self.session("Current spot", "Town")
+        trip = run.trip
+        trip.open_map = Mock(return_value={
+            "current": "Town", "places": {name: (100, 100) for name in AREAS if name != "Town"}})
+        trip.back_to_game = Mock(return_value=True)
+        trip.locate = Mock(return_value="spawn")
+        trip.step = Mock()
+        visible = {"prompt": False}
+        run.capture = Mock(side_effect=lambda: "prompt" if visible["prompt"] else
+                            np.zeros((360, 640, 3), dtype=np.uint8))
+        trip.step.side_effect = lambda *args: visible.update(prompt=True)
+        trip.wait = Mock(side_effect=lambda detector, timeout: detector(run.capture()))
+        with patch.dict(env, has_shop_prompt=lambda frame: frame == "prompt",
+                        rod_slot=lambda frame: True):
+            self.assertTrue(trip.find_stall())
+        self.assertEqual(run.biome, "Town")
+        trip.locate.assert_called_once_with("Town")
+        run._report.assert_any_call("Found Biscuit · Shop verified")
+
     def test_locked_area_seller_is_not_searched_or_teleported(self):
         run = self.session("Creek woods", "Town")
         trip = run.trip
