@@ -397,8 +397,7 @@ def bite_outline(rims, inner_rim=None, candy_cane=None, frame_height=None, pixel
                 if icon:
                     yield icon
             continue
-        center_x = (columns.start + columns.stop) / 2
-        for dot_label, dot_rows, dot_columns, dot_width in dots:
+        center_x = (columns.start + columns.stop) / 2        for dot_label, dot_rows, dot_columns, dot_width in dots:
             gap = dot_rows.start - rows.stop
             dot_x = (dot_columns.start + dot_columns.stop) / 2
             if not (-.12 * width <= gap <= .78 * width and
@@ -497,7 +496,9 @@ def line_to_player(rgb, point):
     length = max(45, int(height * .078))
     angles = direction + np.linspace(-.96, .96, 101)[:, None]
     # For a very short cast the float can hang *below* the rod's tip.
-    if .42 < point[1] < .62 and abs(point[0] - .5) < .12:        angles = np.vstack((angles, np.linspace(-2.6, -.54, 105)[:, None]))    distance = np.arange(7, length)[None, :]
+    if .42 < point[1] < .62 and abs(point[0] - .5) < .12:
+        angles = np.vstack((angles, np.linspace(-2.6, -.54, 105)[:, None]))
+    distance = np.arange(7, length)[None, :]
     offsets = np.arange(-12, 5, 2)[:, None, None]
     xs = np.rint(bx + np.cos(angles) * distance).astype(int)
     ys = np.rint(by + offsets + np.sin(angles) * distance).astype(int)
@@ -797,8 +798,7 @@ def rod_slot(rgb, basket_box=False):
     left = int(width * .12)
     area = rgb[top:, left:int(width * .88)]
     r, g, b = area.transpose(2, 0, 1)
-    dark = (r >= 28) & (r <= 58) & (g >= 20) & (g <= 58) & (b >= 34) & (b <= 84)
-    # Plum has both more red and more blue than green. Ice Lake water
+    dark = (r >= 28) & (r <= 58) & (g >= 20) & (g <= 58) & (b >= 34) & (b <= 84)    # Plum has both more red and more blue than green. Ice Lake water
     # and the brown roof at Marsh spawn can otherwise join the two slots.
     dark &= (r > g) & (b > g)
     for y in np.flatnonzero(dark.sum(axis=1) > height * .19):
@@ -1197,8 +1197,7 @@ class FishingRun:    def __init__(self, hwnd, aim, stop, report, diagnostics, ch
                 try:
                     if starting:
                         starting = False
-                        self.prepare_screen()
-                        if not self.active():
+                        self.prepare_screen()                        if not self.active():
                             continue
                     if self.sale_interrupted:
                         self.report('Stopped · Check the shop before restarting')
@@ -1598,7 +1597,6 @@ class FishingRun:    def __init__(self, hwnd, aim, stop, report, diagnostics, ch
         self.bag_checked = -1
         self.report('Game resumed · Looking for the shore at ' + self.biome)
         return False
-
     def finish_bite(self, marker):
         self.line_out = False
         if self.reel():
@@ -1997,8 +1995,7 @@ class FishingRun:    def __init__(self, hwnd, aim, stop, report, diagnostics, ch
                     if elapsed >= next_prompt_check:
                         # Check the entire view even when the tracked float is stale.
                         # Reuse these candidates for all paths on this frame.
-                        wide_markers = global_markers(rgb)
-                        prompt = linked_bite(rgb, markers=wide_markers)
+                        wide_markers = global_markers(rgb)                        prompt = linked_bite(rgb, markers=wide_markers)
                         if not prompt and bobber is not None and len(wide_markers) > 1:
                             prompt = linked_bite(rgb, bobber, wide_markers)
                         if not prompt and bobber is None and boosted and elapsed >= 2.5:
@@ -2397,8 +2394,7 @@ def _sale_terms(ink, question=False):
     spans = ndimage.binary_closing(ink.any(axis=0), np.ones(8, bool))
     words = [ink[:, span] for span, in ndimage.find_objects(ndimage.label(spans)[0])]
     if (len(words) != 5 or not _stall_word(words[0], 'Sell batch')
-            or not _stall_word(words[2], 'fish')):
-        return None
+            or not _stall_word(words[2], 'fish')):        return None
     if question and not _stall_word(words[3], 'for'):
         return None
 
@@ -2798,7 +2794,6 @@ def _bank_align(reference, current):
     y, x = np.ogrid[:h, :w]
     cy, cx = (h - 1) / 2, (w - 1) / 2
     dy, dx = np.ogrid[-6:7, -6:7]
-
     def spectrum(signature):
         valid = signature[:, :, 0] != -128
         data = np.where(valid[:, :, None], signature, 0).astype(np.float32)
@@ -3197,8 +3192,7 @@ class Merchant:
         return False
 
     def _batches(self, dry_run):
-        self._park()
-        panel = self._open()
+        self._park()        panel = self._open()
         if not panel:
             return self._fail('Could not recognize the open shop')
         panel = self._select(panel)
@@ -3597,8 +3591,7 @@ class Trip:
             # The railing can stop a horizontal approach just outside the
             # ramp. Move off the post before starting the diagonal crossing.
             entry, ex, ey = endpoint_offset(shore_data()['creek_entrance'], frame)
-            if entry >= .62 and abs(ex) <= 3 and abs(ey) <= 2 and dx >= 3:
-                self.run.report('Clearing the Creek bridge railing')
+            if entry >= .62 and abs(ex) <= 3 and abs(ey) <= 2 and dx >= 3:                self.run.report('Clearing the Creek bridge railing')
                 self.step('s', .14, False)
                 self.step('a', .70, False)
             elif score >= .48 and 3 <= dx <= 8 and abs(dy) <= 2:
@@ -3997,8 +3990,7 @@ WHITE, SOFT, MUTED, DIM = '#F8F7FB', '#D0CFD8', '#A4A4B2', '#777785'
 def _font(size, weight='medium'):
     if sys.platform == 'darwin':
         family = {'regular':'Arial', 'medium':'Arial', 'bold':'Arial Bold',
-                  'mono':'Courier New', 'number':'Courier New Bold'}[weight]
-        path = Path('/System/Library/Fonts/Supplemental', family + '.ttf')
+                  'mono':'Courier New', 'number':'Courier New Bold'}[weight]        path = Path('/System/Library/Fonts/Supplemental', family + '.ttf')
         try:
             return ImageFont.truetype(str(path), round(size * SCALE))
         except OSError:
@@ -4397,8 +4389,7 @@ class Panel:
             state = state.split('·',1)[1].strip()
         if state.startswith('Caught ') and state[7:].strip().isdigit():
             state = 'Catch collected'
-        if state == 'Ready':
-            state = 'Ready to fish'
+        if state == 'Ready':            state = 'Ready to fish'
         color = '#FFA553' if a.paused else ('#40D79C' if a.running else PINK)
         self._dot(232,27,9,'#312622' if a.paused else ('#143329' if a.running else '#391722'))
         self._dot(232,27,4.5,color)
@@ -4797,8 +4788,7 @@ class App:
             messagebox.showinfo('Installing update',
                                 'Meowfishing will restart when setup finishes.', parent=self.root)
             return
-        self.halt()
-        self.quit_hotkeys.set()
+        self.halt()        self.quit_hotkeys.set()
         if self.worker:
             self.worker.join()
         self.root.destroy()
