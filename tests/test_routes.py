@@ -103,13 +103,33 @@ class RouteTests(unittest.TestCase):
                 trip.back_to_game = Mock(return_value=True)
                 trip.locate = Mock(return_value="spawn")
                 trip.step = Mock()
-                trip.wait = Mock(return_value=True)
-                with patch.dict(env, has_shop_prompt=lambda frame: False,
+                visible = {"prompt": False}
+                run.capture = Mock(side_effect=lambda: "prompt" if visible["prompt"] else
+                                    np.zeros((360, 640, 3), dtype=np.uint8))
+                trip.step.side_effect = lambda *args: visible.update(prompt=True)
+                trip.wait = Mock(side_effect=lambda detector, timeout: detector(run.capture()))
+                with patch.dict(env, has_shop_prompt=lambda frame: frame == "prompt",
                                 rod_slot=lambda frame: True):
                     self.assertTrue(trip.find_stall())
                 trip.locate.assert_called_once_with(place)
                 trip.step.assert_called_once_with("w", .42, False)
                 run._report.assert_any_call("Found " + seller + " · Shop verified")
+
+    def test_seller_search_reverses_probe_and_stops_if_alignment_is_lost(self):
+        run = self.session("Town", "Town")
+        trip = run.trip
+        trip.open_map = Mock(return_value={"current": "Town", "places": {}})
+        trip.back_to_game = Mock(return_value=True)
+        trip.locate = Mock(return_value="spawn")
+        trip.step = Mock()
+        trip.wait = Mock(return_value=False)
+        run.capture = Mock(return_value=np.zeros((360, 640, 3), dtype=np.uint8))
+        with patch.dict(env, has_shop_prompt=lambda frame: False, rod_slot=lambda frame: True,
+                        heading=Mock(return_value=(30, .9))):
+            self.assertFalse(trip.find_stall())
+        self.assertEqual([call.args[:2] for call in trip.step.call_args_list],
+                         [("w", .42), ("s", .42)])
+        run._report.assert_any_call("Seller search stopped · Spawn alignment lost")
 
     def test_locked_area_seller_is_not_searched_or_teleported(self):
         run = self.session("Creek woods", "Town")
