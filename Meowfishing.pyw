@@ -4208,7 +4208,15 @@ class Panel:
     def _switch_tab(self, tab):
         self.tab, self.scroll = tab, 0
 
+    def _sale_area(self):
+        area = self.app.get('biome')
+        if area == 'Current spot' and self.app.running:
+            return self.app.run.biome
+        return area
+
     def _toggle(self, name):
+        if name == 'auto_sell' and not supports_selling(self._sale_area()):
+            return
         if self.app.running and name in ('auto_sell', 'return_to_spot', 'fullscreen'):
             return
         self.app.set(name, not self.app.get(name))
@@ -4226,7 +4234,8 @@ class Panel:
         log = (len(a.activity), a.activity[-1] if a.activity else None) if self.tab == 'Activity' else None
         stamp = (self.tab, self.hover, self.pressed, self.focus, self.scroll, a.running,
                  a.paused, a.status.get(), a.caught, a.elapsed, a.christmas.is_set(),
-                 tuple(a.get(key) for key in names), a.sale_progress, log, a.update_state)
+                 tuple(a.get(key) for key in names), self._sale_area(), a.sale_progress,
+                 log, a.update_state)
         if self._stamp == stamp:
             return
         self._stamp = stamp
@@ -4535,7 +4544,8 @@ class Panel:
 
     def _fishing(self):
         a = self.app
-        self._heading('Stop to switch modes' if a.running else '')
+        self._heading('Stop to change mode or auto sell' if a.running and a.get('advanced')
+                      else 'Stop to switch modes' if a.running else '')
         if not a.get('advanced'):
             self._rect((LEFT,132,RIGHT,323),CARD,12,EDGE)
             self._icon('target',LEFT+32,166,24,PINK)
@@ -4550,13 +4560,28 @@ class Panel:
         self._rect((LEFT,132,RIGHT,258),CARD,11,EDGE)
         self._row(164,'open_crates','Open crates','crate')
         self._line([LEFT+17,191,RIGHT-17,191],LINE)
-        self._row(224,'auto_sell','Auto sell at local stalls','coins',not a.running,
-                  'Sell every 10 fish · Town, Creek Woods or The Marsh.')
+        area = self._sale_area()
+        available = supports_selling(area)
+        if area == 'Current spot':
+            note = 'Check Travel for a supported area before selling.'
+        elif available:
+            note = f'{area.title()} · {SELLERS[area]}'
+        else:
+            note = 'Unavailable here. Choose a supported area in Locations.'
+        if available and a.get('auto_sell'):
+            note = f'{a.sale_progress}/{SALE_AT} fish · ' + note
+        self._row(224,'auto_sell',f'Auto sell every {SALE_AT} fish','coins',
+                  available and not a.running, note, available)
         self._rect((LEFT,272,RIGHT,370),'#301921',10,'#532330')
-        self._icon('info',LEFT+27,299,18,PINK)
-        self._text(LEFT+51,299,'Local area seller selected automatically',15,PINK,'bold')
-        self._text(LEFT+19,331,'This includes fish you owned before starting.',14,SOFT)
-        self._text(LEFT+19,351,'Biscuit · Hazel · Tansy',14,SOFT)
+        self._icon('info',LEFT+27,294,18,PINK)
+        self._text(LEFT+47,294,'Sells all eligible fish, including those already in your bag.',14,PINK,'bold')
+        for index, (place, seller) in enumerate(SELLERS.items()):
+            x = LEFT + (index + .5) * (RIGHT-LEFT) / len(SELLERS)
+            if index:
+                self._line([x-89,317,x-89,356],'#532330')
+            selected = place == area
+            self._text(x,325,place.title(),13,SOFT if selected else MUTED,'regular','m')
+            self._text(x,347,seller,15,PINK if selected else WHITE,'bold','m')
         self._christmas_row()
 
     def _christmas_row(self):
@@ -4579,15 +4604,25 @@ class Panel:
             bg = '#31151F' if selected else (HOT if self.hover == name and not running else CARD)
             self._rect(rect,bg,8,'#A5243E' if selected else EDGE)
             self._icon(icons[i],x+23,y,18,PINK if selected else MUTED)
-            self._text(x+44,y,name,14.5,WHITE if selected else SOFT)
+            label = name.title() if name in SELLERS else name
+            self._text(x+44,y,label,14.5,WHITE if selected else SOFT)
+            if name in SELLERS:
+                self._text(right-43,y,SELLERS[name],13,PINK if selected else MUTED,'regular','r')
             if name == 'Bay':
                 self._text(x+82,y,'via The beach',12.5,MUTED)
             self._dot(right-22,y,7,bg,ACCENT if selected else '#63636F',1.5)
             if selected:
                 self._dot(right-22,y,3.5,ACCENT)
         self._rect((LEFT,330,RIGHT,454),CARD,10,EDGE)
-        self._text(LEFT+19,358,'Automatic setup',15,PINK,'bold')
-        self._text(LEFT+19,389,'Using a 16:9 view. Failed routes retry via Town up to twice.',14,SOFT)
+        seller = SELLERS.get(biome)
+        if seller:
+            info = f'Auto sell · {seller} in {biome.title()}'
+        elif biome == 'Current spot':
+            info = 'Auto sell checks the current area in Travel.'
+        else:
+            info = 'Auto sell is unavailable at this location.'
+        self._text(LEFT+19,358,info,15,PINK,'bold')
+        self._text(LEFT+19,389,'Using a 16:9 view. Failed shore routes retry up to twice.',14,SOFT)
         self._text(LEFT+19,418,'Current spot uses the area’s usual shore after a reset or sale.',14,MUTED)
 
     def _replays(self):
@@ -4726,6 +4761,8 @@ class App:
         if self.running and name != 'open_crates':
             return
         self.options[name] = value
+        if name == 'auto_sell' and not value:
+            self.sale_progress = 0
         if self.running:
             self.run.open_crates = value
         self.panel.refresh()

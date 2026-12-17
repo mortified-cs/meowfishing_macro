@@ -105,6 +105,120 @@ class Checks(unittest.TestCase):
             else:
                 self.compare_modes(app)
 
+    def test_seller_controls_and_locations(self):
+        window = tk.Tk()
+        window.withdraw()
+        app = Preview(window, None)
+        self.addCleanup(app.close)
+        panel = app.panel
+        self.assertNotIn('auto_sell', panel.targets)
+        panel.targets['Advanced'][1]()
+        self.assertEqual(panel.tab, 'Fishing')
+        self.assertFalse(app.get('auto_sell'))
+        self.assertEqual(panel._hit(720, 224), 'auto_sell')
+        panel.targets['auto_sell'][1]()
+        self.assertTrue(app.get('auto_sell'))
+        for area, seller in [('Town', 'Biscuit'), ('Creek woods', 'Hazel'),
+                             ('The marsh', 'Tansy'), ('Current spot', None),
+                             ('The beach', None), ('Bay', None), ('Ice lake', None),
+                             ('Crystal cave', None)]:
+            with self.subTest(area=area):
+                panel.targets['Locations'][1]()
+                panel.refresh()
+                panel.targets[area][1]()
+                panel.targets['Fishing'][1]()
+                with patch.object(panel, '_text', wraps=panel._text) as text, \
+                        patch.object(panel, '_switch', wraps=panel._switch) as switch:
+                    panel.refresh()
+                labels = [call.args[2] for call in text.call_args_list]
+                self.assertIn('Auto sell every 10 fish', labels)
+                self.assertTrue({'Town', 'Creek Woods', 'The Marsh',
+                                 'Biscuit', 'Hazel', 'Tansy'} <= set(labels))
+                available = bool(seller) or area == 'Current spot'
+                self.assertEqual('auto_sell' in panel.targets, available)
+                switch.assert_any_call(224, available, 'auto_sell', available)
+                if seller:
+                    self.assertIn(f'0/10 fish · {area.title()} · {seller}', labels)
+                elif not available:
+                    self.assertTrue(any('Unavailable here' in label for label in labels))
+                    self.assertIsNone(panel._hit(720, 224))
+
+    def test_sale_worker_settings_status_and_hotkeys(self):
+        window = tk.Tk()
+        window.withdraw()
+        app = Preview(window, None)
+        self.addCleanup(app.close)
+        panel = app.panel
+        panel._mode(True)
+        panel._toggle('open_crates')
+        if sys.platform == 'darwin':
+            permission = patch.object(m['mac_backend'], 'check_permissions', return_value=None)
+            permission.start()
+            self.addCleanup(permission.stop)
+        with patch.dict(env, roblox_window=lambda: 37, foreground=lambda: 37), \
+                patch('threading.Thread') as thread:
+            def start():
+                thread.return_value.is_alive.return_value = True
+                app.hotkeys.put(m['F8'])
+                app.poll()
+                self.assertTrue(app.running)
+                self.assertNotIn('auto_sell', panel.targets)
+                self.assertNotIn('Simple', panel.targets)
+                return app.run
+
+            def stop():
+                app.hotkeys.put(m['F9'])
+                app.poll()
+                self.assertTrue(app.stop.is_set())
+                thread.return_value.is_alive.return_value = False
+                app.poll()
+                self.assertFalse(app.running)
+                self.assertIn('auto_sell', panel.targets)
+
+            self.assertFalse(start().auto_sell)
+            stop()
+            panel.targets['auto_sell'][1]()
+            run = start()
+            self.assertTrue(run.auto_sell and run.selling_enabled)
+            self.assertFalse(run.open_crates)
+            self.assertEqual(run.biome, 'Current spot')
+            panel._toggle('auto_sell')
+            panel._location('Town')
+            panel._mode(False)
+            self.assertTrue(app.get('auto_sell') and app.get('advanced'))
+            self.assertEqual(app.get('biome'), 'Current spot')
+            run.sale_progress = 7
+            run.biome = 'Creek woods'
+            run.report('Caught 8')  # One catch was a crate.
+            with patch.object(panel, '_text', wraps=panel._text) as text:
+                app.poll()
+            self.assertIn('7/10 fish · Creek Woods · Hazel',
+                          [call.args[2] for call in text.call_args_list])
+            self.assertEqual((app.caught, app.sale_progress), (8, 7))
+            for message, paused in [('Paused · Return to Roblox to resume', True),
+                                    ('Checking the line', False)]:
+                old = panel._photo
+                run.report(message)
+                app.poll()
+                self.assertIsNot(panel._photo, old)
+                self.assertEqual(app.paused, paused)
+                self.assertEqual(app.status.get(), message)
+                self.assertNotIn('auto_sell', panel.targets)
+            stop()
+            panel._location('The marsh')
+            run = start()
+            self.assertEqual((run.biome, run.bay, run.sale_progress), ('The marsh', False, 7))
+            run.sale_progress = 0
+            run.report('Sale complete · Returning to The marsh')
+            app.poll()
+            self.assertEqual(app.sale_progress, 0)
+            stop()
+            self.assertEqual(start().sale_progress, 0)
+            stop()
+            panel.targets['auto_sell'][1]()
+            self.assertFalse(start().auto_sell)
+            stop()
+
     def compare_modes(self, app):
         app.start()
         self.assertTrue(app.run.auto_sell and app.run.christmas.is_set())
