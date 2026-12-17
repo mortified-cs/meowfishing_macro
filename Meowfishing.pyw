@@ -497,8 +497,7 @@ def line_to_player(rgb, point):
     length = max(45, int(height * .078))
     angles = direction + np.linspace(-.96, .96, 101)[:, None]
     # For a very short cast the float can hang *below* the rod's tip.
-    if .42 < point[1] < .62 and abs(point[0] - .5) < .12:        angles = np.vstack((angles, np.linspace(-2.6, -.54, 105)[:, None]))
-    distance = np.arange(7, length)[None, :]
+    if .42 < point[1] < .62 and abs(point[0] - .5) < .12:        angles = np.vstack((angles, np.linspace(-2.6, -.54, 105)[:, None]))    distance = np.arange(7, length)[None, :]
     offsets = np.arange(-12, 5, 2)[:, None, None]
     xs = np.rint(bx + np.cos(angles) * distance).astype(int)
     ys = np.rint(by + offsets + np.sin(angles) * distance).astype(int)
@@ -997,8 +996,7 @@ class SaleRecording:
         self.note(status)
         self.in_shop = False
 
-class FishingRun:
-    def __init__(self, hwnd, aim, stop, report, diagnostics, christmas=None):
+class FishingRun:    def __init__(self, hwnd, aim, stop, report, diagnostics, christmas=None):
         self.hwnd = hwnd
         self.christmas = christmas if christmas is not None else threading.Event()
         self.next_idle_cast = None
@@ -1335,10 +1333,9 @@ class FishingRun:
             self.biome = place
         self.report('Looking for the fish stall')
         found = trip.find_stall()
-        if not found and trip.active() and trip.back_to_game():
-            self.report('Checking Ice Lake again')
-            self.stop.wait(3)
-            found = trip.find_stall()
+        # find_stall already performs its bounded, verified local search.
+        # Do not repeat a failed search immediately or send the character
+        # wandering farther from the spawn. Retry after ten more catches.
         completed = False
         merchant = Merchant(trip)
         if found and trip.active():
@@ -1497,8 +1494,7 @@ class FishingRun:
                     if not self.arrived or (self.return_to_spot and self.recovery_attempts >= 3):
                         no_meter = 0                        if self.travel_to_water():
                             return True
-                        continue
-                    # A coastal location can show two different bodies of water.
+                        continue                    # A coastal location can show two different bodies of water.
                     # The route's own target keeps casts on the selected side.
                     self.aim = self.default_aim
                     if self.recovery_attempts:
@@ -1997,8 +1993,7 @@ class FishingRun:
                         # Give a confirmed line one short grace period. An                        # unverified cast keeps its original deadline.
                         deadline += 3.0
                     if not landed and (boosted or bobber is not None):
-                        landed = True
-                        self.report(self.prefix() + 'Line out · Waiting for a bite')
+                        landed = True                        self.report(self.prefix() + 'Line out · Waiting for a bite')
                     if elapsed >= next_prompt_check:
                         # Check the entire view even when the tracked float is stale.
                         # Reuse these candidates for all paths on this frame.
@@ -2497,8 +2492,7 @@ def stall_ui(rgb):
 
         selected = (_stall_word(ink[116:169, 21:154], 'YOURS') and
                     _stall_word(ink[115:168, 806:972], 'SELLING'))
-        # Locate Select all or Add all by its own text. An adjacent filter or an additional
-        # inventory button can move the label inside the left column.
+        # Locate Select all or Add all by its own text. An adjacent filter or an additional        # inventory button can move the label inside the left column.
         add_all = None
         add_label = 'Add all'
         if selected:
@@ -2997,8 +2991,7 @@ class Merchant:
         # Keep the cursor beyond the label used for the post-hover check.
         scale = panel['scale']
         offsets = {'tab': 68, 'add': 61, 'take_back': 74, 'sell': 260, 'x': 30}
-        if panel.get('add_label') == 'Select all':
-            offsets['add'] = 73
+        if panel.get('add_label') == 'Select all':            offsets['add'] = 73
         target = point[0] + round(offsets[control] * scale), point[1]
 
         def still_valid(rgb):
@@ -3497,8 +3490,7 @@ class Trip:
         data = shore_data()
         self.run.report('Checking landmarks · ' + place)
         self.verified_landmark = False
-        if label and self.active():
-            # Check the actual casting view before changing pitch or zoom.
+        if label and self.active():            # Check the actual casting view before changing pitch or zoom.
             frame = self.run.capture()
             score, dx, dy = endpoint_offset(data['ready_'+label],frame)
             threshold = .67 if label == 'creeklocal' else .79
@@ -3757,6 +3749,15 @@ class Trip:
                 self.step(''.join(self.REVERSE[ch] for ch in key), duration, False)
                 if self.wait(has_shop_prompt, .2):
                     return True
+                # Confirm the camera still sees the same area's spawn heading
+                # before beginning another probe. If the character was blocked,
+                # displaced, or the scene changed, stop rather than expanding
+                # the search into an unverified part of the map.
+                frame = self.run.capture()
+                angle, quality = heading(shore_data()['heading_'+place], frame)
+                if quality < .58 or abs(angle) > 22:
+                    self.run.report('Seller search stopped · Spawn alignment lost')
+                    return False
             self.run.report('Seller not found · ' + seller + ' · Safe search ended')
             return False
         finally:
@@ -3997,8 +3998,7 @@ def _coords(box):
 
 
 def _contains(rect, x, y):
-    l, t, r, b = rect
-    return l <= x <= r and t <= y <= b
+    l, t, r, b = rect    return l <= x <= r and t <= y <= b
 
 
 def _two_lines(text, size, width):
@@ -4497,8 +4497,7 @@ class Panel:
         try:
             directory = replay_root()
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if sys.platform == 'darwin':
-                subprocess.Popen(['/usr/bin/open', str(directory)])
+            if sys.platform == 'darwin':                subprocess.Popen(['/usr/bin/open', str(directory)])
             else:
                 os.startfile(str(directory))
         except OSError:
