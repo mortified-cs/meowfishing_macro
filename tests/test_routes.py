@@ -92,6 +92,45 @@ class RouteTests(unittest.TestCase):
         run.capture.side_effect = [run.capture.return_value] * 50
         return run
 
+    def test_area_seller_is_found_only_after_verified_spawn(self):
+        for place, seller in (("Town", "Biscuit"), ("Creek woods", "Hazel"),
+                              ("The marsh", "Tansy")):
+            with self.subTest(place=place):
+                run = self.session(place, place)
+                trip = run.trip
+                trip.open_map = Mock(return_value={
+                    "current": place, "places": {name: (100, 100) for name in AREAS if name != place}})
+                trip.back_to_game = Mock(return_value=True)
+                trip.locate = Mock(return_value="spawn")
+                trip.step = Mock()
+                trip.wait = Mock(return_value=True)
+                with patch.dict(env, has_shop_prompt=lambda frame: False,
+                                rod_slot=lambda frame: True):
+                    self.assertTrue(trip.find_stall())
+                trip.locate.assert_called_once_with(place)
+                trip.step.assert_called_once_with("w", .42, False)
+                run._report.assert_any_call("Found " + seller + " · Shop verified")
+
+    def test_locked_area_seller_is_not_searched_or_teleported(self):
+        run = self.session("Creek woods", "Town")
+        trip = run.trip
+        trip.open_map = Mock(return_value={"current": "Town", "places": {"Town": (100, 100)}})
+        trip.jump = Mock()
+        with patch.dict(env, has_shop_prompt=lambda frame: False):
+            self.assertFalse(trip.find_stall())
+        trip.jump.assert_not_called()
+        run._report.assert_called_with("Seller unavailable · Creek woods is locked")
+
+    def test_unsupported_area_does_not_start_seller_search(self):
+        run = self.session("Ice lake", "Ice lake")
+        trip = run.trip
+        trip.open_map = Mock()
+        with patch.dict(env, has_shop_prompt=lambda frame: False):
+            self.assertFalse(trip.find_stall())
+        trip.open_map.assert_not_called()
+        run._report.assert_called_with(
+            "Seller unavailable · Choose Town, Creek Woods or The Marsh")
+
     def test_marsh_roof_does_not_join_hotbar_slots(self):
         # Reproduce the alignment where the roof fills the exact gap between
         # rod and basket with a dark brown that is brighter in red than green.
