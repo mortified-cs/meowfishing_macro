@@ -1993,14 +1993,17 @@ class FishingRun:
                     if elapsed >= .55 and bonus is True and not boosted:
                         boosted = True
                         # Slow bites at the Marsh can start at the 11 s cutoff.
-                        # Give a confirmed line one short grace period. An                        # unverified cast keeps its original deadline.
+                        # Give a confirmed line one short grace period. An
+                        # unverified cast keeps its original deadline.
                         deadline += 3.0
                     if not landed and (boosted or bobber is not None):
-                        landed = True                        self.report(self.prefix() + 'Line out · Waiting for a bite')
+                        landed = True
+                        self.report(self.prefix() + 'Line out · Waiting for a bite')
                     if elapsed >= next_prompt_check:
                         # Check the entire view even when the tracked float is stale.
                         # Reuse these candidates for all paths on this frame.
-                        wide_markers = global_markers(rgb)                        prompt = linked_bite(rgb, markers=wide_markers)
+                        wide_markers = global_markers(rgb)
+                        prompt = linked_bite(rgb, markers=wide_markers)
                         if not prompt and bobber is not None and len(wide_markers) > 1:
                             prompt = linked_bite(rgb, bobber, wide_markers)
                         if not prompt and bobber is None and boosted and elapsed >= 2.5:
@@ -3202,7 +3205,8 @@ class Merchant:
         return False
 
     def _batches(self, dry_run):
-        self._park()        panel = self._open()
+        self._park()
+        panel = self._open()
         if not panel:
             return self._fail('Could not recognize the open shop')
         panel = self._select(panel)
@@ -3601,7 +3605,8 @@ class Trip:
             # The railing can stop a horizontal approach just outside the
             # ramp. Move off the post before starting the diagonal crossing.
             entry, ex, ey = endpoint_offset(shore_data()['creek_entrance'], frame)
-            if entry >= .62 and abs(ex) <= 3 and abs(ey) <= 2 and dx >= 3:                self.run.report('Clearing the Creek bridge railing')
+            if entry >= .62 and abs(ex) <= 3 and abs(ey) <= 2 and dx >= 3:
+                self.run.report('Clearing the Creek bridge railing')
                 self.step('s', .14, False)
                 self.step('a', .70, False)
             elif score >= .48 and 3 <= dx <= 8 and abs(dy) <= 2:
@@ -4000,7 +4005,8 @@ WHITE, SOFT, MUTED, DIM = '#F8F7FB', '#D0CFD8', '#A4A4B2', '#777785'
 def _font(size, weight='medium'):
     if sys.platform == 'darwin':
         family = {'regular':'Arial', 'medium':'Arial', 'bold':'Arial Bold',
-                  'mono':'Courier New', 'number':'Courier New Bold'}[weight]        path = Path('/System/Library/Fonts/Supplemental', family + '.ttf')
+                  'mono':'Courier New', 'number':'Courier New Bold'}[weight]
+        path = Path('/System/Library/Fonts/Supplemental', family + '.ttf')
         try:
             return ImageFont.truetype(str(path), round(size * SCALE))
         except OSError:
@@ -4048,7 +4054,8 @@ class Panel:
     """A single redraw-on-change canvas, also renderable without a window."""
     width, height = W, H
 
-    def __init__(self, root, app):        self.root, self.app = root, app
+    def __init__(self, root, app):
+        self.root, self.app = root, app
         self.tab = NAV[0]
         self.hover = self.pressed = self.focus = self._pressed_action = None
         self.scroll = 0
@@ -4399,7 +4406,8 @@ class Panel:
             state = state.split('·',1)[1].strip()
         if state.startswith('Caught ') and state[7:].strip().isdigit():
             state = 'Catch collected'
-        if state == 'Ready':            state = 'Ready to fish'
+        if state == 'Ready':
+            state = 'Ready to fish'
         color = '#FFA553' if a.paused else ('#40D79C' if a.running else PINK)
         self._dot(232,27,9,'#312622' if a.paused else ('#143329' if a.running else '#391722'))
         self._dot(232,27,4.5,color)
@@ -4545,7 +4553,8 @@ class Panel:
         for i,(timestamp,message) in enumerate(events[max(0,end-7):end]):
             message = ' '.join(str(message).split())
             y = 155+46*i
-            if i:                self._line([LEFT+17,y-23,RIGHT-17,y-23],LINE)
+            if i:
+                self._line([LEFT+17,y-23,RIGHT-17,y-23],LINE)
             self._text(LEFT+17,y,timestamp,13,MUTED,'mono')
             x = LEFT+102
             if _font(14).getlength(message) <= (RIGHT-20-x)*SCALE:
