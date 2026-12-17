@@ -799,7 +799,8 @@ def rod_slot(rgb, basket_box=False):
     left = int(width * .12)
     area = rgb[top:, left:int(width * .88)]
     r, g, b = area.transpose(2, 0, 1)
-    dark = (r >= 28) & (r <= 58) & (g >= 20) & (g <= 58) & (b >= 34) & (b <= 84)    # Plum has both more red and more blue than green. Ice Lake water
+    dark = (r >= 28) & (r <= 58) & (g >= 20) & (g <= 58) & (b >= 34) & (b <= 84)
+    # Plum has both more red and more blue than green. Ice Lake water
     # and the brown roof at Marsh spawn can otherwise join the two slots.
     dark &= (r > g) & (b > g)
     for y in np.flatnonzero(dark.sum(axis=1) > height * .19):
@@ -3517,7 +3518,8 @@ class Trip:
         data = shore_data()
         self.run.report('Checking landmarks · ' + place)
         self.verified_landmark = False
-        if label and self.active():            # Check the actual casting view before changing pitch or zoom.
+        # Check the actual casting view before changing pitch or zoom.
+        if label and self.active():
             frame = self.run.capture()
             score, dx, dy = endpoint_offset(data['ready_'+label],frame)
             threshold = .67 if label == 'creeklocal' else .79
