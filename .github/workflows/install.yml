@@ -19,13 +19,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-latest, windows-11-arm, macos-15, macos-15-intel]
+        runner: [windows-latest, windows-11-arm, macos-26, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check native runner architecture
+        shell: bash
+        run: |
+          case "${{ matrix.runner }}/${{ runner.arch }}" in
+            windows-latest/X64|windows-11-arm/ARM64|macos-15-intel/X64|macos-26/ARM64) ;;
+            *) echo "Unexpected architecture for ${{ matrix.runner }}"; exit 1 ;;
+          esac
       - name: Install for Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -40,6 +47,12 @@ jobs:
           }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $runtime = Get-ChildItem "$env:LOCALAPPDATA\Programs\MeowfishingMacro\build-*\python\python.exe" | Select-Object -First 1
+          if ('${{ inputs.published }}' -ne 'true') {
+            foreach ($name in 'Meowfishing.pyw', 'shorelines.npz') {
+              $installed = Join-Path $runtime.Directory.Parent.FullName $name
+              if ((Get-FileHash $installed).Hash -ne (Get-FileHash $name).Hash) {throw "$name mismatch"}
+            }
+          }
           $viewer = Join-Path $runtime.Directory.Parent.FullName 'sale_replay.html'
           if ((Get-FileHash $viewer).Hash -ne (Get-FileHash sale_replay.html).Hash) {throw 'Replay viewer mismatch'}
           $updater = Join-Path $runtime.Directory.Parent.FullName 'update_check.py'
@@ -68,6 +81,10 @@ jobs:
           res="$HOME/Applications/Meowfishing Macro.app/Contents/Resources"
           export TCL_LIBRARY="$res/python/lib/tcl9.0"
           export TK_LIBRARY="$res/python/lib/tk9.0"
+          if [ "${{ inputs.published }}" != "true" ]; then
+            cmp Meowfishing.pyw "$res/Meowfishing.pyw"
+            cmp shorelines.npz "$res/shorelines.npz"
+          fi
           cmp update_check.py "$res/update_check.py"
           cmp sale_replay.html "$res/sale_replay.html"
           "$res/python/bin/python3.12" -I -B tests/smoke.py
