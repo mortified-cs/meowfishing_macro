@@ -111,6 +111,78 @@ class Shop(macro["Trip"]):
 
 
 class ShopTests(unittest.TestCase):
+    def test_fishing_run_through_shop_and_back_to_shore(self):
+        for batches, dropped, outcome in [(2, 0, "Sale complete"), (0, 0, "No eligible fish"),
+                                          (1, 5, "Sale interrupted")]:
+            with self.subTest(batches=batches, dropped=dropped):
+                trip = Shop(batches=batches, drop_sell=dropped)
+                run = macro["FishingRun"](1, (.5, .3), threading.Event(), Mock(), None)
+                run.stop.wait = trip.advance
+                run.active = trip.active
+                run.sale_progress = run.caught = 10
+                run.auto_sell = True
+                run.capture = trip.capture
+                run.move = run.center_pointer = Mock()
+                trip.run = run
+                trip.box = (0, 0, 800, 600)
+                trip.open_map = Mock(return_value=dict(current="The marsh", places={}))
+                trip.back_to_game = Mock(return_value=True)
+                trip.locate = Mock(return_value="spawn")
+                trip.navigate = Mock(return_value=(.4, .25))
+                recording = Mock(enabled=True)
+                with patch.dict(env, Trip=lambda _: trip, SaleRecording=lambda: recording,
+                                mouse=Mock(), bag_count=lambda _: trip.batches,
+                                time=SimpleNamespace(monotonic=lambda: trip.now),
+                                stall_ui=lambda f: f if isinstance(f, dict) else None,
+                                shop_prompt_point=lambda f: (10, 10) if f == "prompt" else None):
+                    self.assertEqual(run.visit_stall(), bool(dropped))
+                recording.finish.assert_called_once_with(outcome)
+                self.assertIsNone(run.sale_recording)
+                self.assertEqual(trip.prompt_clicks, 1)
+                self.assertFalse(trip.open)
+                self.assertEqual(trip.actions.count("sell"), 3 if dropped else batches)
+                if dropped:
+                    self.assertTrue(run.sale_interrupted)
+                    self.assertEqual(run.sale_progress, 10)
+                    self.assertIn("take_back", trip.actions)
+                    trip.navigate.assert_not_called()
+                else:
+                    trip.locate.assert_called_once_with("The marsh")
+                    trip.navigate.assert_called_once_with("The marsh", False)
+                    self.assertTrue(run.arrived)
+                    self.assertEqual(run.sale_progress, 0)
+                    self.assertEqual(run.aim, (.4, .25))
+
+    def test_same_batch_reappearing_after_a_clear_is_not_resold(self):
+        shop = Shop(batches=2)
+        capture = shop.capture
+
+        def identical():
+            frame = capture()
+            if isinstance(frame, dict) and frame["batch"]:
+                frame["tray_id"] = (b"repeated fish", 0)
+            return frame
+
+        shop.run.capture = shop.capture = identical
+        self.assertFalse(shop.trade())
+        self.assertEqual(shop.actions, ["tab", "add", "sell", "add", "take_back", "x"])
+
+    def test_select_all_and_protected_remainder(self):
+        shop = Shop()
+        capture = shop.capture
+
+        def select_all():
+            frame = capture()
+            if isinstance(frame, dict):
+                frame["add_label"] = "Select all"
+                frame["disabled"] = not shop.batches
+            return frame
+
+        shop.run.capture = shop.capture = select_all
+        self.assertTrue(shop.trade())
+        self.assertEqual(shop.actions, ["tab", "add", "sell", "x"])
+        shop.run.report.assert_any_call("Fish stall · Select all (1/3)")
+
     def test_dropped_sell(self):
         for dropped in (1, 2):
             with self.subTest(dropped=dropped):
@@ -370,6 +442,9 @@ class UpdatedShopTests(unittest.TestCase):
         self.assertEqual(menu["current"], "The marsh")
         self.assertEqual(menu["places"]["Town"], (574,220))
         self.assertEqual(menu["places"]["Ice lake"], (854,484))
+        # A second current-area highlight is an ambiguous transition.
+        rgb[180:260, 310:630] = (247, 214, 150)
+        self.assertIsNone(macro["travel_ui"](rgb))
 
     def test_wait_for_map_to_stop_moving(self):
         trip = Shop()

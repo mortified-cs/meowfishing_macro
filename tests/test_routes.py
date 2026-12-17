@@ -562,6 +562,38 @@ class RouteTests(unittest.TestCase):
                 self.assertEqual(run.trip.travel, [])
                 run.trip.navigate.assert_not_called()
 
+    def test_no_recovery_detour_when_destination_is_locked(self):
+        run = self.session("Creek woods", "The marsh")
+        run.trip.open_map = Mock(return_value=dict(current="The marsh", places={"Town": (1, 2)}))
+        self.assertTrue(run.request_recovery("Unknown shore"))
+        self.assertFalse(run.travel_to_water())
+        self.assertTrue(run.travel_to_water())
+        self.assertEqual(run.trip.travel, [])
+        run.trip.navigate.assert_not_called()
+
+    def test_go_cannot_reacquire_a_button_in_a_different_area(self):
+        trip = self.session("Town", "The marsh").trip
+        initial = dict(current="The marsh", places={"Town": (1, 2)})
+        changed = dict(current="Creek woods", places={"Town": (1, 2)})
+        trip.click_point = Mock(side_effect=lambda p, verify: verify(changed))
+        trip.stable_map = Mock(return_value=changed)
+        with patch.dict(env, travel_ui=lambda frame: frame):
+            self.assertFalse(Trip.go(trip, "Town", initial))
+        trip.click_point.assert_called_once()
+        trip.stable_map.assert_called_once_with("Town")
+        self.assertFalse(trip.traveled)
+
+    def test_detour_checks_return_button_after_cooldown(self):
+        for current in ("The marsh", "Creek woods"):
+            with self.subTest(current=current):
+                trip = self.session("Town", "Town").trip
+                trip.open_map = Mock(return_value=dict(current="The marsh", places={}))
+                buttons = {} if current == "The marsh" else {"Town": (1, 2)}
+                trip.stable_map = Mock(return_value=dict(current=current, places=buttons))
+                self.assertFalse(trip.jump("Town", dict(current="Town",
+                                                        places={"The marsh": (3, 4)})))
+                self.assertEqual(trip.travel, ["The marsh"])
+
     def test_normal_jump_checks_arrival_after_go(self):
         for start, dropped, expected in [
                 ("Ice lake", "Creek woods", ["Creek woods"]),

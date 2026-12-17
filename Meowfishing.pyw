@@ -3116,8 +3116,12 @@ class Merchant:
                 if not self.staged:
                     return None
                 # Cards can arrive before the selling price and button.
-                return self._panel(lambda ui: ui['batch'] and ui['ready']
-                                   and ui.get('terms') and ui.get('tray_id'), 4)
+                self.tray_id = staged.get('tray_id') if staged['ready'] else None
+                ready = self._panel(lambda ui: ui['batch'] and ui['ready']
+                                    and ui.get('terms') and ui.get('tray_id'), 4)
+                if ready and self.tray_id and not self._same_tray(ready):
+                    return None
+                return ready
             panel = self._panel(lambda ui: True, 1)
         return None
 
@@ -3241,6 +3245,7 @@ class Merchant:
         self.run.report('Fish stall · Shop verified')
         panel = self._select(panel)
         self.batches = 0
+        previous = None
         while panel and self.trip.active():
             if not panel['stock']:
                 # A redraw between batches can briefly hide all item cards.
@@ -3257,6 +3262,10 @@ class Merchant:
             panel = self._stage(panel)
             if not panel:
                 return self._fail('Selection or tray price not confirmed')
+            if previous is not None and panel['tray_id'] == previous:
+                self.tray_id = previous
+                return self._fail('Same batch reappeared · Check the inventory')
+            previous = panel['tray_id']
             if dry_run:
                 self.run.report('Fish stall · Returning preview fish')
                 return True
@@ -3402,12 +3411,14 @@ class Trip:
 
     def go(self, place, menu=None):
         menu = menu or self.open_map()
-        if not menu or place not in menu['places']:
+        if not menu or place not in menu['places'] or menu['current'] == place:
             return False
+        source = menu['current']
+
         def verified(rgb):
             ui = travel_ui(rgb)
             p = ui and ui['places'].get(place)
-            return (p and ui['current'] == menu['current']
+            return (p and ui['current'] == source
                     and max(abs(x-y) for x,y in zip(p, menu['places'][place])) <= 3)
         self.run.report('Travel · '+place)
         if not self.click_point(menu['places'][place],verified):
@@ -3416,7 +3427,8 @@ class Trip:
                 return False
             self.run.center_pointer()
             menu = self.stable_map(place)
-            if not menu or not self.click_point(menu['places'][place],verified):
+            if (not menu or menu['current'] != source
+                    or not self.click_point(menu['places'][place], verified)):
                 return False
         self.traveled = True
         self.run.stop.wait(1.9)
@@ -3498,6 +3510,9 @@ class Trip:
         # Focus may have changed immediately after sending the return click.
         if not (run.returning and menu['current'] == place):
             if menu['current'] != via:
+                if menu['current'] != place and place not in menu['places']:
+                    run.report('Travel unavailable · ' + place)
+                    return False
                 if via not in menu['places'] or not self.go(via, menu) or not self.active():
                     return False
                 run.report('Checking ' + via + ' · Waiting for Travel')
@@ -3530,15 +3545,18 @@ class Trip:
             if not via or not self.go(via, menu):
                 return False
             self.run.report('Waiting for Travel cooldown')
-            self.run.stop.wait(4)
+            if self.run.stop.wait(4) or not self.active():
+                return False
             menu = self.open_map()
             if not menu or menu['current'] != via:
                 return False
         if menu and menu['current'] != place and place not in menu['places']:
             # Read a temporarily disabled Go button again without leaving
             # the map or selecting another destination.
-            menu = self.wait(lambda rgb: (ui if (ui := travel_ui(rgb)) and
-                                          place in ui['places'] else None), 2.5)
+            source = menu['current']
+            menu = self.stable_map(place)
+            if not menu or menu['current'] != source:
+                return False
         if not menu or place not in menu['places'] or not self.go(place,menu):
             return False
         if self.run.stop.wait(.72) or not self.active():
@@ -4563,7 +4581,7 @@ class Panel:
         area = self._sale_area()
         available = supports_selling(area)
         if area == 'Current spot':
-            note = 'Check Travel for a supported area before selling.'
+            note = 'Uses Travel to identify your current area.'
         elif available:
             note = f'{area.title()} · {SELLERS[area]}'
         else:
@@ -4575,10 +4593,12 @@ class Panel:
         self._rect((LEFT,272,RIGHT,370),'#301921',10,'#532330')
         self._icon('info',LEFT+27,294,18,PINK)
         self._text(LEFT+47,294,'Sells all eligible fish, including those already in your bag.',14,PINK,'bold')
+        column = (RIGHT-LEFT) / len(SELLERS)
         for index, (place, seller) in enumerate(SELLERS.items()):
-            x = LEFT + (index + .5) * (RIGHT-LEFT) / len(SELLERS)
+            edge = LEFT + index * column
+            x = edge + column / 2
             if index:
-                self._line([x-89,317,x-89,356],'#532330')
+                self._line([edge,317,edge,356],'#532330')
             selected = place == area
             self._text(x,325,place.title(),13,SOFT if selected else MUTED,'regular','m')
             self._text(x,347,seller,15,PINK if selected else WHITE,'bold','m')
