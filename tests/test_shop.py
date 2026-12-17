@@ -353,6 +353,37 @@ class UpdatedShopTests(unittest.TestCase):
         self.assertFalse(matches(original,(2,[number,zero,number,number,zero])))
 
 
+    def test_shop_prompt_click_opens_panel_without_e_fallback(self):
+        trip = Shop()
+        panel = {"selected": False}
+        trip.run.capture = Mock(return_value="prompt")
+        trip.click_point = Mock(return_value=True)
+        trip.wait = Mock(side_effect=lambda detector, timeout: panel if detector(panel) else None)
+        merchant = Merchant(trip)
+        with patch.dict(env, shop_prompt_point=lambda frame: (10, 10),
+                        has_shop_prompt=lambda frame: frame == "prompt",
+                        stall_ui=lambda frame: frame if isinstance(frame, dict) else None):
+            self.assertIs(merchant._open(), panel)
+        trip.click_point.assert_called_once()
+        trip.step = Mock(side_effect=AssertionError("E fallback should not run after a successful click"))
+
+    def test_shop_prompt_uses_e_only_after_click_fails(self):
+        trip = Shop()
+        panel = {"selected": False}
+        trip.run.capture = Mock(side_effect=["prompt", "prompt"])
+        trip.click_point = Mock(return_value=False)
+        trip.wait = Mock(side_effect=lambda detector, timeout: panel if detector(panel) else None)
+        merchant = Merchant(trip)
+        with patch.dict(env, shop_prompt_point=lambda frame: (10, 10),
+                        has_shop_prompt=lambda frame: frame == "prompt",
+                        stall_ui=lambda frame: frame if isinstance(frame, dict) else None):
+            self.assertIs(merchant._open(), panel)
+        trip.click_point.assert_called_once()
+        trip.step = Mock()
+        # The fallback is the only keyboard interaction in this path.
+        self.assertEqual(trip.run.capture.call_count, 2)
+
+
 class HudTests(unittest.TestCase):
     def test_only_mask_visible_player_list(self):
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
