@@ -6,7 +6,7 @@ Use this checklist on a server where automation is allowed. Automated tests use 
 
 1. Install from the extracted feature branch. Keep Roblox visible and unobstructed on one display. On macOS, allow Accessibility and Screen Recording.
 2. Protect all valuable fish. **Select all can sell older eligible fish too.** Use a small, expendable inventory. Record the eligible count, protected count and coin balance.
-3. In **Advanced → Fishing**, check the initial off state. In **Locations**, confirm the seller shown for each area. Verify the switch is unavailable for Bay, The beach, Ice lake and Crystal cave.
+3. In **Advanced → Fishing**, check the initial off state. In **Locations**, confirm the seller shown for each area. Verify The Beach and Bay show Biscuit in Town. The switch should be unavailable for Ice Lake and Crystal Cave.
 4. Check F8, F9 and switching focus while fishing with auto sell off. Turn it on only after stopping.
 
 ## Run a complete cycle in each area
@@ -16,9 +16,13 @@ Use this checklist on a server where automation is allowed. Automated tests use 
 | Town | Biscuit | Pond | Pending |
 | Creek Woods | Hazel | Creek | Pending |
 | The Marsh | Tansy | Marsh | Pending |
+| The Beach | Biscuit in Town | Beach | Pending |
+| Bay | Biscuit in Town | Bay via The Beach | Pending |
 | Current spot in each supported area | Same as the matching row | Usual shore for that area | Pending |
 
 - Verify no trip occurs at nine new fish even with a full starting counter on the bag. Check crates separately. At ten, watch Travel, any detour and the return landing. Check that the visible seller is the expected NPC. Stop with **F9** if the macro approaches an unrelated prompt.
+- In The Marsh, check the approach with the quest marker overlapping the coin and name. Look for short steps toward the green awning. Confirm the camera stops turning when the stall appears, that the character reaches interaction range and that no click lands on the sign. Repeat with Biscuit and Hazel and note any difference in stall appearance.
+- With The Beach pinned above Town, check that the cursor hits **Go** in Town’s short card beside **Your house**. Verify Travel shows Town before walking, then The Beach after the return. Check the Bay route separately.
 - Verify that a banner click opens the real shop. If the click fails, watch for **E** only while the same prompt remains. Check that **Sell** is selected before any inventory action.
 - Compare the tray, fish count and price with the confirmation. Check that every eligible batch clears, protected fish remain, the actual coin increase matches the sale, and the shop closes. A visually empty tray alone cannot prove a server credit.
 - Confirm the correct shore, aim, next successful catch and a second sale after another ten fish. Check that stopping and starting after a completed sale does not repeat it.

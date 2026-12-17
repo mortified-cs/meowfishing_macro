@@ -67,16 +67,20 @@ Both modes scan the entire Roblox game window on every rod. The macro checks the
 
 **Auto sell is off by default. A sale can permanently sell every eligible fish in your bag, including fish collected before you started.** Protect anything you want to keep. Stop fishing, select **Advanced → Locations**, then enable **Auto sell every 10 fish** in **Fishing**.
 
-| Fishing area | Local seller | Return shore |
+| Fishing area | Seller | Return shore |
 | --- | --- | --- |
 | Town | Biscuit | Pond |
 | Creek Woods | Hazel | Creek |
 | The Marsh | Tansy | Marsh |
+| The Beach | Biscuit in Town | Beach |
+| Bay | Biscuit in Town | Bay via The Beach |
 
-- **Current spot** reads the area from Travel. After a trip it uses that area's usual shore. It cannot restore an arbitrary starting position. Other named locations disable selling and keep the switch preference for supported areas.
+- **Current spot** reads the area from Travel. After a trip it uses that area's usual shore. It cannot restore an arbitrary starting position. Choose **Bay** explicitly to return to the Bay side. Ice Lake and Crystal Cave disable selling and keep your switch preference for supported areas.
 - The counter advances on collected catch cards. Crates, missed casts and fish already in the bag do not advance it. F9 and F8 preserve progress in the open app. Turning the switch off resets it. Simple mode never sells.
-- The macro checks Travel before accepting a **Shop / Sell** prompt. It can use an available detour to return to the area's spawn. It checks the landing before walking and only clicks a visible **Go** button. An unreadable area, unavailable destination or lost alignment stops the sale.
-- Seller choice comes from the area. There are no measured paths to these three NPCs or nameplate templates in this branch. The macro checks for a nearby prompt and tries short movements around a verified spawn. If that search ends without a prompt, it checks the return route and waits for another 10 fish. [Live gameplay checks](docs/selling-checks.md) are still needed.
+- The macro checks the current area in Travel. It clicks a visible **Go** button when changing areas and verifies the landing before walking. Beach and Bay trips use **Town → Go** to reach Biscuit and **The Beach → Go** to return. If a button is missing after a recheck, the macro stops.
+- If the macro sees a coin sign beside a striped stall, it walks toward the awning in short steps. In The Marsh it looks for green stripes. It checks the view after each step and stops walking if the target disappears or stops getting closer. Otherwise it can try short movements around a verified spawn. A search that ends cleanly without a prompt returns to the shore and retries after 10 more fish.
+- Only a verified **Shop / Sell** prompt allows interaction. The macro clicks it first and tries **E** only if the click fails and the prompt remains. It checks the open shop, batch and price, looks for the tray to clear, and verifies the shop closed. An uncertain transaction stops the run.
+- Seller names come from the area mapping. The macro cannot read NPC names or verify a server credit directly. [Live gameplay checks](docs/selling-checks.md) are still needed for each approach and sale.
 
 ### If a route gets stuck
 

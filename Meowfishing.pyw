@@ -30,8 +30,14 @@ SALE_AT = 10
 SELLERS = {'Town': 'Biscuit', 'Creek woods': 'Hazel', 'The marsh': 'Tansy'}
 
 
+def seller_area(shore):
+    # Both coastal routes use the Beach Travel card. Keep their fishing
+    # destination separate from the trip to Biscuit.
+    return 'Town' if shore in ('The beach', 'Bay') else shore
+
+
 def supports_selling(place):
-    return place == 'Current spot' or place in SELLERS
+    return place == 'Current spot' or seller_area(place) in SELLERS
 
 
 if sys.platform == 'darwin':
@@ -2383,6 +2389,98 @@ def has_shop_prompt(rgb):
     return shop_prompt_point(rgb) is not None
 
 
+def _coin_signs(pixels):
+    """Find the outlined gold coin even if a quest marker covers its left side."""
+    h, w = pixels.shape[:2]
+    r, g, b = pixels.transpose(2, 0, 1)
+    cream = (r > 232) & (g > 220) & (b > 192) & (b < 245)
+    gold = (r > 212) & (g > 146) & (g < 225) & (b < 143)
+    dark = (r < 96) & (g < 96) & (b < 110)
+    for rows, cols in ndimage.find_objects(ndimage.label(cream)[0]):
+        size = rows.stop - rows.start
+        if not max(12, .055*h) < size < .18*h or not .5*size < cols.stop-cols.start < 1.2*size:
+            continue
+        radius = size / 2
+        x, y = cols.stop - radius, rows.start + radius
+        if not .08*w < x < .92*w or not .09*h < y < .87*h:
+            continue
+        # The right edge and vertical extent survive the overlapping label.
+        ys = slice(max(0, int(y-size)), min(h, int(y+size)))
+        xs = slice(max(0, int(x-size)), min(w, int(x+size)))
+        yy, xx = np.ogrid[ys, xs]
+        dist = ((xx-x+.5)**2 + (yy-y+.5)**2) / radius**2
+        if (gold[ys, xs][dist < .6**2].mean() > .13
+                and cream[ys, xs][(.65**2 < dist) & (dist < .95**2)].mean() > .34
+                and dark[ys, xs][(1 < dist) & (dist < 1.16**2)].mean() > .15):
+            yield x, y
+
+
+def stall_walk_target(place, rgb):
+    """Locate a striped canopy beside a coin sign. This is never a click target."""
+    if place not in SELLERS or not _shop_frame(rgb):
+        return None
+    height, width = rgb.shape[:2]
+    h = min(height, 480)
+    w = round(width * h / height)
+    pixels = np.asarray(Image.fromarray(rgb).resize((w, h), Image.Resampling.BOX))
+    targets = []
+    for cx, cy in _coin_signs(pixels):
+        left, top = max(0, round(cx-.26*h)), max(0, round(cy-.26*h))
+        patch = pixels[top:round(cy+.26*h), left:round(cx+.26*h)].astype(np.int16)
+        r, g, b = patch.transpose(2, 0, 1)
+        saturation = np.ptp(patch, axis=2)
+        # The Marsh has a green awning. Elsewhere require alternating
+        # colored and light stripes without guessing a particular hue.
+        colored = saturation > 32
+        if place == 'The marsh':
+            colored = (g > r+8) & (g > b+12) & (g < 210)
+        gray = (r > 95) & (r < 229) & (saturation < 23)
+        labels, _ = ndimage.label(ndimage.binary_opening(gray))
+        stripes = []
+        for label, (rows, cols) in enumerate(ndimage.find_objects(labels), 1):
+            if max(rows.stop-rows.start, cols.stop-cols.start) < .05*h:
+                continue
+            y, x = np.nonzero(labels[rows, cols] == label)
+            if x.size < .0006*h*h:
+                continue
+            # Estimate each stripe's axes, regardless of camera yaw.
+            values, axes = np.linalg.eigh(np.cov((x, y)))
+            thickness, length = np.sqrt(12 * values.clip(min=0))
+            if not (.009*h < thickness < .05*h and .065*h < length < .24*h
+                    and 2.8 < length/thickness < 12):
+                continue
+            center = np.array([cols.start+x.mean(), rows.start+y.mean()])
+            normal, along = axes.T
+            for other, axis, other_length in stripes:
+                gap = center - other
+                if (abs(axis @ normal) <= .96 or abs(gap @ along) >= .3*length
+                        or not 1.45*thickness < abs(gap @ normal) < 2.7*thickness):
+                    continue
+                # The NPC name and quest counter can hide the *outer*
+                # stripes. Sample the colored band between two pale bars.
+                # The longer bar better estimates the middle when a label
+                # clips one end of the other bar.
+                anchor = center if length >= other_length else other
+                midpoint = (center+other)/2
+                middle = anchor + normal * ((midpoint-anchor) @ normal)
+                samples = middle + np.linspace(-.32, .32, 11)[:, None] * length * along
+                sx, sy = np.rint(samples).astype(int).T
+                if (0 <= sx.min() and sx.max() < patch.shape[1] and 0 <= sy.min()
+                        and sy.max() < patch.shape[0] and colored[sy, sx].mean() >= .73):
+                    targets.append(middle + (left, top))
+            stripes.append((center, normal, length))
+    if not targets or np.ptp(targets, axis=0).max() > .1*h:
+        return None
+    x, y = np.mean(targets, axis=0)
+    return round(x * width/w), round(y * height/h)
+
+
+def seller_sighting(place, frame):
+    if has_shop_prompt(frame):
+        return 'prompt'
+    return stall_walk_target(place, frame)
+
+
 def _sell_tab_center(ink):
     # The stall name moves the tab group. Locate the two rendered words
     # first, then verify their spacing and labels independently.
@@ -2608,12 +2706,13 @@ def travel_ui(rgb):
     height = round(float(np.median([ys.stop - ys.start for ys, _ in rows.values()])))
     right = max(xs.stop for _, xs in rows.values())
     top = min(ys.start for ys, _ in rows.values())
-    # The compact Travel panel shares its top row between Town and Your
-    # house. Its short Town row is only four times as wide as it is high.
+    # Town shares a short card row with Your house. A pinned quest (e.g.
+    # The beach) can appear above that row. Identify the neighboring card
+    # by its house icon, independently of the row's position.
     split_town = False
     if 'Town' in rows:
         town_y, town_x = rows['Town']
-        if town_y.start == top and right-town_x.stop > height*1.9:
+        if right-town_x.stop > height*1.9:
             adjacent = rgb[town_y, town_x.stop:right].astype(np.int16)
             house, home_icon = palettes['Your house']
             split_town = ((np.abs(adjacent-house).max(axis=2) <= 16).mean() > .5 and
@@ -2646,11 +2745,7 @@ def travel_ui(rgb):
     current, places = None, {}
     for name, (ys, xs) in rows.items():
         h = ys.stop - ys.start
-        if gold[ys, xs].mean() > .65:
-            if current is not None:
-                return None
-            current = name
-            continue
+        highlighted = gold[ys, xs].mean() > .65
         if name == 'Your house':
             continue
         # A hover halo can break the cream strip at the button's edge. Read
@@ -2666,10 +2761,7 @@ def travel_ui(rgb):
         if lucky[ys, xs].mean() > .65 and teal.mean() < .03:
             caption = (r < 180) & (g < 158) & (b < 163)
             middle = caption[h // 3:2 * h // 3, h // 2:-h // 5]
-            if middle.any(axis=0).mean() > .4:
-                if current is not None:
-                    return None
-                current = name
+            highlighted = middle.any(axis=0).mean() > .4
         labels, _ = ndimage.label(teal)
         for by, bx in ndimage.find_objects(labels):
             bh, bw = by.stop - by.start, bx.stop - bx.start
@@ -2684,6 +2776,11 @@ def travel_ui(rgb):
                 continue
             places[name] = (left + cx, ys.start + cy)
             break
+        # A highlighted quest with Go is a destination, not "you are here".
+        if highlighted and name not in places:
+            if current is not None or teal.mean() >= .03:
+                return None
+            current = name
     return {'x': close, 'current': current, 'places': places}
 
 
@@ -3420,7 +3517,7 @@ class Trip:
             p = ui and ui['places'].get(place)
             return (p and ui['current'] == source
                     and max(abs(x-y) for x,y in zip(p, menu['places'][place])) <= 3)
-        self.run.report('Travel · '+place)
+        self.run.report('Travel · Go to ' + place.title())
         if not self.click_point(menu['places'][place],verified):
             # No input was sent. Move clear and reacquire once.
             if not self.active():
@@ -3564,7 +3661,17 @@ class Trip:
         landed = self.open_map()
         return bool(landed and landed['current'] == place and self.back_to_game())
 
-    def locate(self, place, label=None):
+    @staticmethod
+    def spawn_heading(place, frame):
+        data = shore_data()
+        angle, score = heading(data['heading_'+place], frame)
+        if score < .75:
+            other, quality = heading(data['second_'+place], frame)
+            if quality > score:
+                return other, quality
+        return angle, score
+
+    def locate(self, place, label=None, *, seeking_seller=False):
         """Identify a spawn or the chosen bank, correcting camera yaw in place."""
         data = shore_data()
         self.run.report('Checking landmarks · ' + place)
@@ -3583,17 +3690,18 @@ class Trip:
         # the view is overhead. Restore its distance after changing pitch.
         self.step('zoom', -12, False)
         rate, previous, scans = 1.615, None, 0
+        best_turn, stalled = 181, 0
         for _ in range(10):
             if not self.active():
                 return None
             frame = self.run.capture()
+            # A seller in view takes priority over rotating toward a spawn
+            # reference. A shore return still requires real terrain alignment.
+            if seeking_seller and seller_sighting(place, frame):
+                return 'seller'
             if rod_slot(frame) is None:
                 return None
-            angle, score = heading(data['heading_'+place], frame)
-            if score < .75:
-                other, quality = heading(data['second_'+place], frame)
-                if quality > score:
-                    angle, score = other, quality
+            angle, score = self.spawn_heading(place, frame)
             kind = 'spawn'
             if label and score < .60:
                 if label == 'beachbay':
@@ -3632,6 +3740,12 @@ class Trip:
                 scans += 1
                 previous = None
                 continue
+            if seeking_seller:
+                # Do not keep spinning on a static or oscillating heading.
+                stalled = stalled + 1 if abs(angle) >= best_turn else 0
+                if stalled >= 2:
+                    return None
+                best_turn = min(best_turn, abs(angle))
             if previous:
                 old, count = previous
                 delta = ((angle-old+180)%360-180) / count
@@ -3782,6 +3896,52 @@ class Trip:
         return (.5+dx*scale, .5+(y-.5)*scale)
 
 
+    def _approach_stall(self, place, point):
+        """Use short camera-relative steps only while the same roof is visible."""
+        self.run.report(f'Approaching {SELLERS[place]} · Watching for Shop / Sell')
+        recording = getattr(self.run, 'sale_recording', None)
+        last_distance = None
+        for _ in range(10):
+            if self.run.stop.wait(.1) or not self.active():
+                return False
+            frame = self.run.capture()
+            if has_shop_prompt(frame):
+                return True
+            if rod_slot(frame) is None:
+                self.seller_failure = 'Seller route paused · Fishing controls missing'
+                return False
+            target = stall_walk_target(place, frame)
+            h, w = frame.shape[:2]
+            # Reject a moving marker before the first step and a jump to an
+            # unrelated target afterwards. Never walk on the previous frame.
+            limit = .04 if last_distance is None else .16
+            if not target or np.hypot(target[0]-point[0], target[1]-point[1]) > limit*h:
+                break
+            dx, dy = target[0]-w/2, target[1]-h/2
+            distance = np.hypot(dx, dy) / h
+            if distance < .065 or (last_distance is not None and distance >= last_distance-.008):
+                break
+            if recording:
+                recording.note('Tracking striped stall', target)
+            key = ''
+            if abs(dy) > .42*abs(dx):
+                key += 'w' if dy < 0 else 's'
+            if abs(dx) > .42*abs(dy):
+                key += 'a' if dx < 0 else 'd'
+            if not self.active():
+                return False
+            self.step(key, .20 if distance > .2 else .10, False)
+            if self.wait(has_shop_prompt, .45):
+                return True
+            point, last_distance = target, distance
+        # A late banner can replace the sign as the character enters range.
+        if self.wait(has_shop_prompt, 1.1):
+            return True
+        if self.active() and rod_slot(self.run.capture()) is not None:
+            self.run.report(f'{SELLERS[place]} · No Shop / Sell prompt after approach')
+            self.search_exhausted = True
+        return False
+
     def find_stall(self):
         """Resolve the area before trusting even an already visible prompt."""
         self.search_exhausted = False
@@ -3794,9 +3954,9 @@ class Trip:
 
         if not self.active():
             return False
-        place = self.run.biome
-        if not supports_selling(place):
-            return fail('Seller unavailable · Choose Town, Creek Woods or The Marsh')
+        shore = self.run.biome
+        if not supports_selling(shore):
+            return fail('No seller route from ' + shore.title())
         self.run.report('Checking seller area on Travel')
         menu = self.open_map()
         if not menu or not self.active():
@@ -3805,41 +3965,64 @@ class Trip:
         if not current or (current, False) not in ROUTES:
             self.back_to_game()
             return fail('Could not confirm the current area')
-        if place == 'Current spot':
-            place = current
+        if shore == 'Current spot':
+            shore = current
+        place = seller_area(shore)
         seller = SELLERS.get(place)
-        if not seller or (place, False) not in ROUTES:
+        if not seller or (place, False) not in ROUTES or (shore, self.run.bay) not in ROUTES:
             self.back_to_game()
-            return fail('Seller unavailable · Choose Town, Creek Woods or The Marsh')
+            return fail('No seller route from ' + shore.title())
         self.run.report(f'Looking for {seller} · {place.title()}')
-        if current != place:
-            if place not in menu['places']:
+        # Check both legs before leaving, including a named shore different
+        # from our current location on a restarted run. Never click a row
+        # in lieu of a detected Go button, even after a cooldown.
+        for target in (shore, place):
+            if target == current or target in menu['places']:
+                continue
+            menu = self.stable_map(target)
+            if not menu or menu['current'] != current or target not in menu['places']:
                 self.back_to_game()
-                return fail('Seller unavailable · ' + place + ' is locked')
+                return fail('Travel · No verified Go button for ' + target.title())
+        if current != place:
             if not self.jump(place, menu):
                 return fail('Could not verify Travel to ' + place)
         elif not self.back_to_game():
             return fail('Could not close Travel')
-        self.run.biome = place
+        self.run.biome = shore
 
-        def found():
+        def look(frame):
+            return seller_sighting(place, frame)
+
+        def approach(sighting):
+            if not self.active():
+                return False
+            if sighting != 'prompt' and not self._approach_stall(place, sighting):
+                return False
             self.run.report('Found ' + seller + ' · Shop / Sell prompt verified')
             return True
 
         if not self.active():
             return False
-        if has_shop_prompt(self.run.capture()):
-            return found()
-        # A normal sale starts on the shore. If it isn't already the spawn,
-        # use Travel to reset there before making any local movement.
-        if self.locate(place) != 'spawn':
+        sighting = look(self.run.capture())
+        if sighting:
+            return approach(sighting)
+        # Normally we start at the shore. Reset to spawn at most once.
+        here = self.locate(place, seeking_seller=True)
+        if here is None:
             if (current != place or not menu['places'] or not self.active()
-                    or rod_slot(self.run.capture()) is None or not self.spawn(place)):
+                    or rod_slot(self.run.capture()) is None or not self.jump(place)):
                 return fail('Seller route paused · Could not verify ' + place + ' spawn')
-        if not self.active() or rod_slot(self.run.capture()) is None:
+            here = self.locate(place, seeking_seller=True)
+        if not self.active():
+            return False
+        frame = self.run.capture()
+        sighting = look(frame)
+        if sighting:
+            return approach(sighting)
+        if here != 'spawn':
+            return fail('Seller route paused · Could not verify ' + place + ' spawn')
+        if rod_slot(frame) is None:
             return fail('Seller route paused · Fishing controls missing')
-        if has_shop_prompt(self.run.capture()):
-            return found()
         recording = getattr(self.run, 'sale_recording', None)
         if recording:
             recording.in_shop = True
@@ -3850,27 +4033,35 @@ class Trip:
                       ('w', .78), ('d', .78), ('s', .78), ('a', .78),
                       ('wa', .55), ('wd', .55), ('sa', .55), ('sd', .55))
             for key, duration in probes:
-                if not self.active() or rod_slot(self.run.capture()) is None:
-                    return False
-                self.step(key, duration, False)
-                if self.wait(has_shop_prompt, .55):
-                    return found()
-                if not self.active() or rod_slot(self.run.capture()) is None:
-                    return False
-                self.step(''.join(self.REVERSE[ch] for ch in key), duration, False)
-                if self.wait(has_shop_prompt, .2):
-                    return found()
-                if not self.active():
-                    return False
-                # Confirm the camera still sees the same area's spawn heading
-                # before beginning another probe. If the character was blocked,
-                # displaced, or the scene changed, stop rather than expanding
-                # the search into an unverified part of the map.
-                frame = self.run.capture()
-                if rod_slot(frame) is None:
-                    return fail('Seller route paused · Fishing controls missing')
-                angle, quality = heading(shore_data()['heading_'+place], frame)
-                if quality < .58 or abs(angle) > 22:
+                reverse = ''.join(self.REVERSE[ch] for ch in key)
+                for direction, timeout in ((key, .55), (reverse, .2)):
+                    if not self.active():
+                        return False
+                    frame = self.run.capture()
+                    sighting = look(frame)
+                    if sighting:
+                        return approach(sighting)
+                    if rod_slot(frame) is None:
+                        return fail('Seller route paused · Fishing controls missing')
+                    self.step(direction, duration, False)
+                    sighting = self.wait(look, timeout)
+                    if sighting:
+                        return approach(sighting)
+                # Let the view settle and check both spawn references. A late
+                # prompt or visible stall can interrupt this check too.
+                for attempt in range(3):
+                    if (attempt and self.run.stop.wait(.12)) or not self.active():
+                        return False
+                    frame = self.run.capture()
+                    sighting = look(frame)
+                    if sighting:
+                        return approach(sighting)
+                    if rod_slot(frame) is None:
+                        return fail('Seller route paused · Fishing controls missing')
+                    angle, quality = self.spawn_heading(place, frame)
+                    if quality >= .58 and abs(angle) <= 22:
+                        break
+                else:
                     return fail('Seller search stopped · Spawn alignment lost')
             self.search_exhausted = True
             self.run.report('Seller not found · ' + seller + ' · Safe search ended')
@@ -4580,10 +4771,14 @@ class Panel:
         self._line([LEFT+17,191,RIGHT-17,191],LINE)
         area = self._sale_area()
         available = supports_selling(area)
+        destination = seller_area(area)
         if area == 'Current spot':
-            note = 'Uses Travel to identify your current area.'
+            note = 'Uses Travel. Beach and Bay trips sell in Town.'
         elif available:
-            note = f'{area.title()} · {SELLERS[area]}'
+            seller = SELLERS[destination]
+            note = f'{area.title()} · {seller}'
+            if destination != area:
+                note += ' in ' + destination.title()
         else:
             note = 'Unavailable here. Choose a supported area in Locations.'
         if available and a.get('auto_sell'):
@@ -4599,7 +4794,7 @@ class Panel:
             x = edge + column / 2
             if index:
                 self._line([edge,317,edge,356],'#532330')
-            selected = place == area
+            selected = place == destination
             self._text(x,325,place.title(),13,SOFT if selected else MUTED,'regular','m')
             self._text(x,347,seller,15,PINK if selected else WHITE,'bold','m')
         self._christmas_row()
@@ -4624,19 +4819,24 @@ class Panel:
             bg = '#31151F' if selected else (HOT if self.hover == name and not running else CARD)
             self._rect(rect,bg,8,'#A5243E' if selected else EDGE)
             self._icon(icons[i],x+23,y,18,PINK if selected else MUTED)
-            label = name.title() if name in SELLERS else name
+            label = name.title() if name in SELLERS or name == 'The beach' else name
             self._text(x+44,y,label,14.5,WHITE if selected else SOFT)
             if name in SELLERS:
                 self._text(right-43,y,SELLERS[name],13,PINK if selected else MUTED,'regular','r')
+            elif name == 'The beach':
+                self._text(right-43,y,'Sell in Town',13,PINK if selected else MUTED,'regular','r')
             if name == 'Bay':
-                self._text(x+82,y,'via The beach',12.5,MUTED)
+                self._text(x+82,y,'via The Beach',12.5,MUTED)
             self._dot(right-22,y,7,bg,ACCENT if selected else '#63636F',1.5)
             if selected:
                 self._dot(right-22,y,3.5,ACCENT)
         self._rect((LEFT,330,RIGHT,454),CARD,10,EDGE)
-        seller = SELLERS.get(biome)
+        destination = seller_area(biome)
+        seller = SELLERS.get(destination)
         if seller:
-            info = f'Auto sell · {seller} in {biome.title()}'
+            info = f'Auto sell · {seller} in {destination.title()}'
+            if destination != biome:
+                info += ' · Return to ' + biome.title()
         elif biome == 'Current spot':
             info = 'Auto sell checks the current area in Travel.'
         else:

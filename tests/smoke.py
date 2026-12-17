@@ -120,7 +120,8 @@ class Checks(unittest.TestCase):
         self.assertTrue(app.get('auto_sell'))
         for area, seller in [('Town', 'Biscuit'), ('Creek woods', 'Hazel'),
                              ('The marsh', 'Tansy'), ('Current spot', None),
-                             ('The beach', None), ('Bay', None), ('Ice lake', None),
+                             ('The beach', 'Biscuit in Town'), ('Bay', 'Biscuit in Town'),
+                             ('Ice lake', None),
                              ('Crystal cave', None)]:
             with self.subTest(area=area):
                 panel.targets['Locations'][1]()
@@ -215,6 +216,13 @@ class Checks(unittest.TestCase):
             stop()
             self.assertEqual(start().sale_progress, 0)
             stop()
+            for selection, bay in [('The beach', False), ('Bay', True)]:
+                panel._location(selection)
+                run = start()
+                self.assertTrue(run.auto_sell and run.selling_enabled)
+                self.assertEqual((run.biome, run.bay), ('The beach', bay))
+                self.assertEqual(m['seller_area'](run.biome), 'Town')
+                stop()
             panel.targets['auto_sell'][1]()
             self.assertFalse(start().auto_sell)
             stop()
