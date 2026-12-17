@@ -497,8 +497,7 @@ def line_to_player(rgb, point):
     length = max(45, int(height * .078))
     angles = direction + np.linspace(-.96, .96, 101)[:, None]
     # For a very short cast the float can hang *below* the rod's tip.
-    if .42 < point[1] < .62 and abs(point[0] - .5) < .12:
-        angles = np.vstack((angles, np.linspace(-2.6, -.54, 105)[:, None]))
+    if .42 < point[1] < .62 and abs(point[0] - .5) < .12:        angles = np.vstack((angles, np.linspace(-2.6, -.54, 105)[:, None]))
     distance = np.arange(7, length)[None, :]
     offsets = np.arange(-12, 5, 2)[:, None, None]
     xs = np.rint(bx + np.cos(angles) * distance).astype(int)
@@ -998,7 +997,6 @@ class SaleRecording:
         self.note(status)
         self.in_shop = False
 
-
 class FishingRun:
     def __init__(self, hwnd, aim, stop, report, diagnostics, christmas=None):
         self.hwnd = hwnd
@@ -1497,8 +1495,7 @@ class FishingRun:
                     continue
                 if self.biome != 'Current spot':
                     if not self.arrived or (self.return_to_spot and self.recovery_attempts >= 3):
-                        no_meter = 0
-                        if self.travel_to_water():
+                        no_meter = 0                        if self.travel_to_water():
                             return True
                         continue
                     # A coastal location can show two different bodies of water.
@@ -1997,8 +1994,7 @@ class FishingRun:
                     if elapsed >= .55 and bonus is True and not boosted:
                         boosted = True
                         # Slow bites at the Marsh can start at the 11 s cutoff.
-                        # Give a confirmed line one short grace period. An
-                        # unverified cast keeps its original deadline.
+                        # Give a confirmed line one short grace period. An                        # unverified cast keeps its original deadline.
                         deadline += 3.0
                     if not landed and (boosted or bobber is not None):
                         landed = True
@@ -2497,8 +2493,7 @@ def stall_ui(rgb):
         if sell_tab is None or not _stall_word(ink[32:82, 1522:1572], 'Close'):
             continue
 
-        def point(x, y):
-            return (cols.start + round(x * width / 1604), rows.start + round(y * height / 786))
+        def point(x, y):            return (cols.start + round(x * width / 1604), rows.start + round(y * height / 786))
 
         selected = (_stall_word(ink[116:169, 21:154], 'YOURS') and
                     _stall_word(ink[115:168, 806:972], 'SELLING'))
@@ -2997,8 +2992,7 @@ class Merchant:
         return header == current_header and (names ^ current_names).bit_count() <= 6
 
     def _click(self, panel, control):
-        point = panel.get(control)
-        if not point or not self.trip.active():
+        point = panel.get(control)        if not point or not self.trip.active():
             return False
         # Keep the cursor beyond the label used for the post-hover check.
         scale = panel['scale']
@@ -3498,7 +3492,6 @@ class Trip:
             return False
         landed = self.open_map()
         return bool(landed and landed['current'] == place and self.back_to_game())
-
     def locate(self, place, label=None):
         """Identify a spawn or the chosen bank, correcting camera yaw in place."""
         data = shore_data()
@@ -3710,24 +3703,61 @@ class Trip:
 
 
     def find_stall(self):
+        """Find the seller for the selected area; never assume Ice Lake is open."""
         if not self.active():
             return False
         if has_shop_prompt(self.run.capture()):
             return True
-        if not self.spawn('Ice lake'):
+        names = {'Town': 'Biscuit', 'Creek woods': 'Hazel', 'The marsh': 'Tansy'}
+        place = self.run.biome
+        if place == 'Current spot':
+            menu = self.open_map()
+            place = menu.get('current') if menu else None
+            if not menu or place not in names or not self.back_to_game():
+                return False
+            self.run.biome = place
+        seller = names.get(place)
+        if not seller or (place, False) not in ROUTES:
+            self.run.report('Seller unavailable · Choose Town, Creek Woods or The Marsh')
             return False
-        # At the verified overhead Ice Lake heading the counter is below spawn.
+        menu = self.open_map()
+        if not menu or not self.active():
+            return False
+        if menu['current'] != place:
+            if place not in menu['places']:
+                self.run.report('Seller unavailable · ' + place + ' is locked')
+                return False
+            if not self.jump(place, menu):
+                return False
+        elif not self.back_to_game():
+            return False
+        if not self.locate(place):
+            self.run.report('Seller route paused · Could not verify ' + place + ' spawn')
+            return False
+        if not self.active() or rod_slot(self.run.capture()) is None:
+            return False
         recording = getattr(self.run, 'sale_recording', None)
         if recording:
             recording.in_shop = True
-            recording.note('Approaching the Ice Lake counter')
+            recording.note('Searching locally for ' + seller)
         try:
-            for duration in (.47, .16, .14):
-                self.step('s', duration, False)
-                if self.wait(has_shop_prompt, .8):
+            # Short, reversible probes; only the real Shop / Sell prompt counts.
+            probes = (('w', .42), ('d', .42), ('s', .42), ('a', .42),
+                      ('w', .78), ('d', .78), ('s', .78), ('a', .78),
+                      ('wa', .55), ('wd', .55), ('sa', .55), ('sd', .55))
+            for key, duration in probes:
+                if not self.active() or rod_slot(self.run.capture()) is None:
+                    return False
+                self.step(key, duration, False)
+                if self.wait(has_shop_prompt, .55):
+                    self.run.report('Found ' + seller + ' · Shop verified')
                     return True
                 if not self.active() or rod_slot(self.run.capture()) is None:
                     return False
+                self.step(''.join(self.REVERSE[ch] for ch in key), duration, False)
+                if self.wait(has_shop_prompt, .2):
+                    return True
+            self.run.report('Seller not found · ' + seller + ' · Safe search ended')
             return False
         finally:
             if recording:
@@ -3997,8 +4027,7 @@ class Panel:
     """A single redraw-on-change canvas, also renderable without a window."""
     width, height = W, H
 
-    def __init__(self, root, app):
-        self.root, self.app = root, app
+    def __init__(self, root, app):        self.root, self.app = root, app
         self.tab = NAV[0]
         self.hover = self.pressed = self.focus = self._pressed_action = None
         self.scroll = 0
@@ -4422,13 +4451,13 @@ class Panel:
         self._rect((LEFT,132,RIGHT,258),CARD,11,EDGE)
         self._row(164,'open_crates','Open crates','crate')
         self._line([LEFT+17,191,RIGHT-17,191],LINE)
-        self._row(224,'auto_sell','Auto sell at Ice Lake','coins',not a.running,
-                  'Sell at 900 fish. Save the last 3 shop replays locally.')
+        self._row(224,'auto_sell','Auto sell at local stalls','coins',not a.running,
+                  'Sell at 900 fish · Town, Creek Woods or The Marsh.')
         self._rect((LEFT,272,RIGHT,370),'#301921',10,'#532330')
         self._icon('info',LEFT+27,299,18,PINK)
-        self._text(LEFT+51,299,'All eligible fish will be sold',15,PINK,'bold')
+        self._text(LEFT+51,299,'Local area seller selected automatically',15,PINK,'bold')
         self._text(LEFT+19,331,'This includes fish you owned before starting.',14,SOFT)
-        self._text(LEFT+19,351,'Choose a return shore in Locations.',14,SOFT)
+        self._text(LEFT+19,351,'Biscuit · Hazel · Tansy',14,SOFT)
         self._christmas_row()
 
     def _christmas_row(self):
@@ -4497,8 +4526,7 @@ class Panel:
         for i,(timestamp,message) in enumerate(events[max(0,end-7):end]):
             message = ' '.join(str(message).split())
             y = 155+46*i
-            if i:
-                self._line([LEFT+17,y-23,RIGHT-17,y-23],LINE)
+            if i:                self._line([LEFT+17,y-23,RIGHT-17,y-23],LINE)
             self._text(LEFT+17,y,timestamp,13,MUTED,'mono')
             x = LEFT+102
             if _font(14).getlength(message) <= (RIGHT-20-x)*SCALE:
