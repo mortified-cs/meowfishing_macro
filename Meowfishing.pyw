@@ -4025,7 +4025,8 @@ def _coords(box):
 
 
 def _contains(rect, x, y):
-    l, t, r, b = rect    return l <= x <= r and t <= y <= b
+    l, t, r, b = rect
+    return l <= x <= r and t <= y <= b
 
 
 def _two_lines(text, size, width):
@@ -4525,7 +4526,8 @@ class Panel:
         try:
             directory = replay_root()
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if sys.platform == 'darwin':                subprocess.Popen(['/usr/bin/open', str(directory)])
+            if sys.platform == 'darwin':
+                subprocess.Popen(['/usr/bin/open', str(directory)])
             else:
                 os.startfile(str(directory))
         except OSError:
