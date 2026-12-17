@@ -356,10 +356,16 @@ class UpdatedShopTests(unittest.TestCase):
     def test_shop_prompt_click_opens_panel_without_e_fallback(self):
         trip = Shop()
         panel = {"selected": False}
-        trip.run.capture = Mock(return_value="prompt")
-        trip.click_point = Mock(return_value=True)
+        opened = {"value": False}
+        trip.run.capture = Mock(side_effect=lambda: panel if opened["value"] else "prompt")
+        def click(point, verify):
+            self.assertTrue(verify("prompt"))
+            opened["value"] = True
+            return True
+        trip.click_point = Mock(side_effect=click)
         trip.step = Mock()
-        trip.wait = Mock(side_effect=lambda detector, timeout: panel if detector(panel) else None)
+        trip.wait = Mock(side_effect=lambda detector, timeout:
+                         panel if detector(panel) and opened["value"] else None)
         merchant = Merchant(trip)
         with patch.dict(env, shop_prompt_point=lambda frame: (10, 10),
                         has_shop_prompt=lambda frame: frame == "prompt",
@@ -371,10 +377,15 @@ class UpdatedShopTests(unittest.TestCase):
     def test_shop_prompt_uses_e_only_after_click_fails(self):
         trip = Shop()
         panel = {"selected": False}
-        trip.run.capture = Mock(side_effect=["prompt", "prompt"])
+        opened = {"value": False}
+        trip.run.capture = Mock(side_effect=lambda: panel if opened["value"] else "prompt")
         trip.click_point = Mock(return_value=False)
-        trip.step = Mock()
-        trip.wait = Mock(side_effect=lambda detector, timeout: panel if detector(panel) else None)
+        def press(key, duration, record):
+            self.assertEqual((key, duration, record), ("e", .11, False))
+            opened["value"] = True
+        trip.step = Mock(side_effect=press)
+        trip.wait = Mock(side_effect=lambda detector, timeout:
+                         panel if detector(panel) and opened["value"] else None)
         merchant = Merchant(trip)
         with patch.dict(env, shop_prompt_point=lambda frame: (10, 10),
                         has_shop_prompt=lambda frame: frame == "prompt",
@@ -382,7 +393,6 @@ class UpdatedShopTests(unittest.TestCase):
             self.assertIs(merchant._open(), panel)
         trip.click_point.assert_called_once()
         trip.step.assert_called_once_with("e", .11, False)
-        self.assertEqual(trip.run.capture.call_count, 2)
 
 
 class HudTests(unittest.TestCase):
