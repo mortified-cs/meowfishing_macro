@@ -1321,7 +1321,6 @@ class FishingRun:    def __init__(self, hwnd, aim, stop, report, diagnostics, ch
     def _visit_stall(self):
         self.sale_interrupted = True
         trip = Trip(self)
-        return_here = self.biome == 'Current spot'
         self.sale_recording.in_shop = True
         if self.biome == 'Current spot':
             self.report('Checking the return area on Travel')
@@ -1331,11 +1330,9 @@ class FishingRun:    def __init__(self, hwnd, aim, stop, report, diagnostics, ch
                 self.report('Stopped · Could not confirm the return area')
                 return True
             self.biome = place
-        self.report('Looking for the fish stall')
+        place = self.biome
+        self.report('Looking for the fish stall · ' + place)
         found = trip.find_stall()
-        # find_stall already performs its bounded, verified local search.
-        # Do not repeat a failed search immediately or send the character
-        # wandering farther from the spawn. Retry after ten more catches.
         completed = False
         merchant = Merchant(trip)
         if found and trip.active():
@@ -1344,27 +1341,30 @@ class FishingRun:    def __init__(self, hwnd, aim, stop, report, diagnostics, ch
                 completed = merchant.trade(dry_run=False)
             finally:
                 self.sale_recording.in_shop = False
+        if found and not completed:
+            detail = merchant.failure or 'Check the shop before restarting'
+            self.report('Stopped · ' + detail)
+            return True
         if completed:
             self.sale_progress = self.retry_sale_at = 0
-            # Favorites can remain in the bag. Don't repeat empty trips.
             remaining = bag_count(self.capture()) if self.active() else None
             self.last_count = remaining
             self.unchanged = 0
             self.sale_floor = max(SALE_AT, (remaining or 0) + 100)
             self.bag_checked = self.caught
-            self.report('Sale complete')
-        elif not found:
-            self.retry_sale_at = self.caught + 10
-            self.report('Seller not found · Retrying after 10 catches')
+            self.report('Sale complete · Returning to the pond')
         else:
-            detail = merchant.failure if found and trip.active() else None
-            self.report('Stopped · ' + (detail or 'Check the shop before restarting'))
+            self.retry_sale_at = self.caught + 10
+            self.report('Seller not found · Returning to spawn before retry')
+
+        # Seller approaches are local walking paths. Reset to a verified
+        # Travel spawn before handing control back to the normal pond route.
+        # The fishing route then uses its existing landmark/checkpoint system
+        # to walk from spawn to the selected pond.
+        if not trip.active() or not trip.spawn(place):
+            self.report('Stopped · Could not verify return to ' + place + ' spawn')
             return True
-        if not trip.active() or not trip.back_to_game():
-            self.report('Stopped · Check Roblox before restarting')
-            return True
-        if not completed and return_here and not getattr(trip, 'traveled', False):
-            self.biome = 'Current spot'
+        self.report('Spawn verified · Resuming pond route')
         self.arrived = False
         self.travel_started = False
         self.route_phase = None
