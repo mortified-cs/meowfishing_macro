@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+from PIL import Image
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -369,6 +370,25 @@ class RouteTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["w", "s"])
         self.assertIs(heading.call_args.args[0], macro["shore_data"]()["second_The marsh"])
         merchant.trade.assert_called_once_with(dry_run=False)
+
+    def test_small_travel_still_requires_close_ring_and_real_go(self):
+        for scale in (.5, .65):
+            with self.subTest(scale=scale):
+                size = round(747*scale), round(640*scale)
+                for unlocked in (True, False):
+                    frame = Image.fromarray(beach_travel(town_go=unlocked))
+                    rgb = np.array(frame.resize(size, Image.Resampling.BILINEAR))
+                    menu = macro["travel_ui"](rgb)
+                    self.assertEqual(menu["current"], "The beach")
+                    self.assertEqual("Town" in menu["places"], unlocked)
+                    self.assertNotIn("Ice lake", menu["places"])
+                    self.assertNotIn("Crystal cave", menu["places"])
+                    if unlocked:
+                        x, y = menu["places"]["Town"]
+                        self.assertAlmostEqual(x, 367*scale, delta=1)
+                        self.assertAlmostEqual(y, 218*scale, delta=1)
+                    rgb[:round(80*scale), round(640*scale):] = (243, 231, 201)
+                    self.assertIsNone(macro["travel_ui"](rgb))
 
     def test_gold_quest_go_is_a_button_only_with_lettering(self):
         for current in ("The beach", "Creek woods", "The marsh"):

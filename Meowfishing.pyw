@@ -2738,6 +2738,10 @@ def travel_ui(rgb):
     head = rgb[upper:top, left:right + height // 2]
     r, g, b = head.transpose(2, 0, 1)
     dark = (r < 106) & (g < 128) & (b < 180)
+    if height < 57:
+        # At small scales the thin close ring blends into the pale header.
+        # Include its antialiased edge, retaining the shape and position checks.
+        dark |= (r < 166) & (g < 162) & (b < 176)
     labels, _ = ndimage.label(dark, np.ones((3, 3), dtype=bool))
     close = None
     for ys, xs in ndimage.find_objects(labels):
