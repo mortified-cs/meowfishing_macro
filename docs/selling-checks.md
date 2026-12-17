@@ -1,0 +1,33 @@
+# Multi-area selling in Roblox
+
+Use this checklist on a server where automation is allowed. Automated tests use synthetic observations. They cannot establish where a seller stands, whether a particular prompt belongs to that seller, or whether coins reached the account.
+
+## Before testing
+
+1. Install from the extracted feature branch. Keep Roblox visible and unobstructed on one display. On macOS, allow Accessibility and Screen Recording.
+2. Protect all valuable fish. **Select all can sell older eligible fish too.** Use a small, expendable inventory. Record the eligible count, protected count and coin balance.
+3. In **Advanced → Fishing**, check the initial off state. In **Locations**, confirm the seller shown for each area. Verify the switch is unavailable for Bay, The beach, Ice lake and Crystal cave.
+4. Check F8, F9 and switching focus while fishing with auto sell off. Turn it on only after stopping.
+
+## Run a complete cycle in each area
+
+| Selection | Expected seller | Expected shore | Live result |
+| --- | --- | --- | --- |
+| Town | Biscuit | Pond | Pending |
+| Creek Woods | Hazel | Creek | Pending |
+| The Marsh | Tansy | Marsh | Pending |
+| Current spot in each supported area | Same as the matching row | Usual shore for that area | Pending |
+
+- Verify no trip occurs at nine new fish even with a full starting counter on the bag. Check crates separately. At ten, watch Travel, any detour and the return landing. Check that the visible seller is the expected NPC. Stop with **F9** if the macro approaches an unrelated prompt.
+- Verify that a banner click opens the real shop. If the click fails, watch for **E** only while the same prompt remains. Check that **Sell** is selected before any inventory action.
+- Compare the tray, fish count and price with the confirmation. Check that every eligible batch clears, protected fish remain, the actual coin increase matches the sale, and the shop closes. A visually empty tray alone cannot prove a server credit.
+- Confirm the correct shore, aim, next successful catch and a second sale after another ten fish. Check that stopping and starting after a completed sale does not repeat it.
+
+## Recovery and controls
+
+- With a locked destination, verify no locked row is clicked. With no usable detour, expect a verified local route or a safe stop. Check an unsupported **Current spot** and a missing seller prompt.
+- Switch away during ordinary fishing and resume. Press **F9** while moving, waiting for Travel and in the shop. Check that movement keys and mouse buttons release. An interrupted sale should stop for inspection. Inspect any unsold tray before restarting.
+- Check both Select all and Add all layouts if available, a protected-only bag, a slow shop response, and a dropped click. Never deliberately confirm an unexpected price.
+- Repeat on Windows x64, Windows ARM64, Intel Mac and Apple Silicon, including a scaled display. Record the build, area, resolution, display scaling and first unexpected step. If the stall is outside the search, record the path from a verified spawn with landmarks and the visible seller name. Avoid guessing coordinates.
+
+Use **Activity → Sale replays** to inspect the last three attempts locally. Review images for player names, chat and other private information before sharing.

@@ -1,12 +1,14 @@
 # <img src="Meowfishing.png" width="56" alt=""> Meowfishing Macro
 
-[**Download the installer**](https://github.com/AloeVeraZ/meowfishing_macro/releases/latest/download/Meowfishing-Setup.cmd) · [Release notes and checksums](https://github.com/AloeVeraZ/meowfishing_macro/releases/latest) · [Install checks](https://github.com/AloeVeraZ/meowfishing_macro/actions/workflows/install.yml)
+[**Download the multi-area branch**](https://github.com/mortified-cs/meowfishing_macro/archive/refs/heads/feature/multi-area-selling.zip) · [Branch install checks](https://github.com/mortified-cs/meowfishing_macro/actions/workflows/install.yml?query=branch%3Afeature%2Fmulti-area-selling)
+
+To try this branch, extract the whole ZIP. Run **Install.cmd** on Windows or `bash Install.command` in the extracted folder on Mac. These installers use the usual app location and can replace a previous installation. The [published installer](https://github.com/AloeVeraZ/meowfishing_macro/releases/latest) and the app's update button still use upstream releases. Accepting an upstream update can replace this branch.
 
 **F8** starts fishing in Roblox. **F9** stops. Switch away from the game to pause.
 
-## Install
+## Install the upstream release
 
-Download **Meowfishing-Setup.cmd** once. The same file works on both systems and selects the native build automatically. You need an internet connection. Setup installs its own Python and libraries in your account. No separate Python install, administrator access or sudo is required.
+For the upstream release, download **Meowfishing-Setup.cmd** once. The same file works on both systems and selects the native build automatically. You need an internet connection. Setup installs its own Python and libraries in your account. No separate Python install, administrator access or sudo is required.
 
 | Device | How to run the downloaded file | Where to find the app |
 | --- | --- | --- |
@@ -59,10 +61,22 @@ Both modes scan the entire Roblox game window on every rod. The macro checks the
 
 ### Advanced options
 
-- **Auto sell is off by default.** Turning it on can permanently sell **every eligible fish**, including fish already in the bag. Protect anything you want to keep before enabling it.
-- The macro checks the bag before casting. It uses 900 fish as an early threshold, watches for a count that stops growing over five catches, and keeps a fallback catch counter. The threshold is not a measured inventory limit.
-- It normally travels to Ice Lake, verifies the shop, uses **Select all** (or **Add all**) and **Sell batch**, then returns to your chosen shore. **Current spot** returns to the area's usual shore after selling. Choose **Bay** for that side of the beach. If the tray state is uncertain, check the shop before restarting.
-- **Open crates** keeps the loop going through crate prompts.
+**Open crates** keeps the loop going through crate prompts.
+
+#### Auto sell every 10 fish
+
+**Auto sell is off by default. A sale can permanently sell every eligible fish in your bag, including fish collected before you started.** Protect anything you want to keep. Stop fishing, select **Advanced → Locations**, then enable **Auto sell every 10 fish** in **Fishing**.
+
+| Fishing area | Local seller | Return shore |
+| --- | --- | --- |
+| Town | Biscuit | Pond |
+| Creek Woods | Hazel | Creek |
+| The Marsh | Tansy | Marsh |
+
+- **Current spot** reads the area from Travel. After a trip it uses that area's usual shore. It cannot restore an arbitrary starting position. Other named locations disable selling and keep the switch preference for supported areas.
+- The counter advances on collected catch cards. Crates, missed casts and fish already in the bag do not advance it. F9 and F8 preserve progress in the open app. Turning the switch off resets it. Simple mode never sells.
+- The macro checks Travel before accepting a **Shop / Sell** prompt. It can use an available detour to return to the area's spawn. It checks the landing before walking and only clicks a visible **Go** button. An unreadable area, unavailable destination or lost alignment stops the sale.
+- Seller choice comes from the area. There are no measured paths to these three NPCs or nameplate templates in this branch. The macro checks for a nearby prompt and tries short movements around a verified spawn. If that search ends without a prompt, it checks the return route and waits for another 10 fish. [Live gameplay checks](docs/selling-checks.md) are still needed.
 
 ### If a route gets stuck
 
@@ -81,7 +95,9 @@ After Play, a named location sends you back to that shore. With **Current spot**
 
 ### Checking an auto sale
 
-If a shop button misses a click, the macro checks the shop again before retrying. It makes up to three attempts per button. A second Sell click requires an unchanged tray header, matching first-row names and an enabled button. When the shop asks for confirmation, the macro checks the fish count and price against the tray and verifies the Sell button after the hover animation. If the tray changes unexpectedly, the macro stops and shows the last step in **Activity**.
+The macro clicks the **Shop / Sell** banner first. It only tries **E** if the shop failed to open and the same prompt remains visible. It looks for the shop panel, selects **Sell**, checks that the tray is empty, then uses **Select all** or **Add all**. Each control has up to three attempts.
+
+The macro compares the visible fish count, price and tray before clicking **Sell batch**. A confirmation dialog must match the original count and price. The macro looks for a cleared tray on successive frames, checks for more eligible fish, verifies the shop has closed and checks for a decrease when the bag count is readable. It does not read your coin balance. If the result is uncertain, inspect the tray and inventory before pressing F8 again. **Activity** shows the last step.
 
 With Auto sell enabled, the app saves a local event log for each sale attempt. It takes snapshots of the visible game area during the sale trip, from the Travel check through the shop interaction. Keep Roblox unobstructed. Overlays, chat and player names visible there may be included. No replay is uploaded. Simple mode and ordinary fishing do not record replays.
 
