@@ -358,6 +358,7 @@ class UpdatedShopTests(unittest.TestCase):
         panel = {"selected": False}
         trip.run.capture = Mock(return_value="prompt")
         trip.click_point = Mock(return_value=True)
+        trip.step = Mock()
         trip.wait = Mock(side_effect=lambda detector, timeout: panel if detector(panel) else None)
         merchant = Merchant(trip)
         with patch.dict(env, shop_prompt_point=lambda frame: (10, 10),
@@ -365,13 +366,14 @@ class UpdatedShopTests(unittest.TestCase):
                         stall_ui=lambda frame: frame if isinstance(frame, dict) else None):
             self.assertIs(merchant._open(), panel)
         trip.click_point.assert_called_once()
-        trip.step = Mock(side_effect=AssertionError("E fallback should not run after a successful click"))
+        trip.step.assert_not_called()
 
     def test_shop_prompt_uses_e_only_after_click_fails(self):
         trip = Shop()
         panel = {"selected": False}
         trip.run.capture = Mock(side_effect=["prompt", "prompt"])
         trip.click_point = Mock(return_value=False)
+        trip.step = Mock()
         trip.wait = Mock(side_effect=lambda detector, timeout: panel if detector(panel) else None)
         merchant = Merchant(trip)
         with patch.dict(env, shop_prompt_point=lambda frame: (10, 10),
@@ -379,8 +381,7 @@ class UpdatedShopTests(unittest.TestCase):
                         stall_ui=lambda frame: frame if isinstance(frame, dict) else None):
             self.assertIs(merchant._open(), panel)
         trip.click_point.assert_called_once()
-        trip.step = Mock()
-        # The fallback is the only keyboard interaction in this path.
+        trip.step.assert_called_once_with("e", .11, False)
         self.assertEqual(trip.run.capture.call_count, 2)
 
 
