@@ -397,7 +397,8 @@ def bite_outline(rims, inner_rim=None, candy_cane=None, frame_height=None, pixel
                 if icon:
                     yield icon
             continue
-        center_x = (columns.start + columns.stop) / 2        for dot_label, dot_rows, dot_columns, dot_width in dots:
+        center_x = (columns.start + columns.stop) / 2
+        for dot_label, dot_rows, dot_columns, dot_width in dots:
             gap = dot_rows.start - rows.stop
             dot_x = (dot_columns.start + dot_columns.stop) / 2
             if not (-.12 * width <= gap <= .78 * width and
