@@ -2356,6 +2356,10 @@ def _stall_word(ink, word):
 
 def shop_prompt_point(rgb):
     """Return a verified click point inside the Shop / Sell banner, if visible."""
+    # Test doubles and transient capture failures may not be image arrays.
+    # Treat those frames as an absent prompt so the verified E fallback can run.
+    if not isinstance(rgb, np.ndarray) or rgb.ndim != 3 or rgb.shape[2] < 3:
+        return None
     h, w = rgb.shape[:2]
     top = round(h * .38)
     patch = rgb[top:round(h * .95)]
