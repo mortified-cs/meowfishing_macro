@@ -2402,7 +2402,10 @@ def _coin_signs(pixels):
             continue
         radius = size / 2
         x, y = cols.stop - radius, rows.start + radius
-        if not .08*w < x < .92*w or not .09*h < y < .87*h:
+        if not .08*w < x < .92*w or not .09*h < y < .95*h:
+            continue
+        # Ignore the gold bag icon in the centered hotbar.
+        if y > .87*h and abs(x-w/2) < .26*h:
             continue
         # The right edge and vertical extent survive the overlapping label.
         ys = slice(max(0, int(y-size)), min(h, int(y+size)))
@@ -2429,13 +2432,17 @@ def stall_walk_target(place, rgb):
         patch = pixels[top:round(cy+.26*h), left:round(cx+.26*h)].astype(np.int16)
         r, g, b = patch.transpose(2, 0, 1)
         saturation = np.ptp(patch, axis=2)
-        # The Marsh has a green awning. Elsewhere require alternating
-        # colored and light stripes without guessing a particular hue.
+        # Require alternating colored and light stripes. Adjust for the
+        # observed green Marsh awning and the tinted Creek Woods fabric.
         colored = saturation > 32
+        pale = (r > 95) & (r < 229) & (saturation < 23)
         if place == 'The marsh':
             colored = (g > r+8) & (g > b+12) & (g < 210)
-        gray = (r > 95) & (r < 229) & (saturation < 23)
-        labels, _ = ndimage.label(ndimage.binary_opening(gray))
+        elif place == 'Creek woods':
+            # Hazel's pale stripes have a green tint next to brown fabric.
+            pale |= (r > 115) & (g > r+8) & (g < r+45) & (b > r) & (g > b)
+            colored |= (r > g+9) & (g > b+3)
+        labels, _ = ndimage.label(ndimage.binary_opening(pale))
         stripes = []
         for label, (rows, cols) in enumerate(ndimage.find_objects(labels), 1):
             if max(rows.stop-rows.start, cols.stop-cols.start) < .05*h:
@@ -2447,13 +2454,13 @@ def stall_walk_target(place, rgb):
             values, axes = np.linalg.eigh(np.cov((x, y)))
             thickness, length = np.sqrt(12 * values.clip(min=0))
             if not (.009*h < thickness < .05*h and .065*h < length < .24*h
-                    and 2.8 < length/thickness < 12):
+                    and 2.5 < length/thickness < 12):
                 continue
             center = np.array([cols.start+x.mean(), rows.start+y.mean()])
             normal, along = axes.T
             for other, axis, other_length in stripes:
                 gap = center - other
-                if (abs(axis @ normal) <= .96 or abs(gap @ along) >= .3*length
+                if (abs(axis @ normal) <= .96 or abs(gap @ along) >= .3*max(length, other_length)
                         or not 1.45*thickness < abs(gap @ normal) < 2.7*thickness):
                     continue
                 # The NPC name and quest counter can hide the *outer*
@@ -2469,7 +2476,9 @@ def stall_walk_target(place, rgb):
                         and sy.max() < patch.shape[0] and colored[sy, sx].mean() >= .73):
                     targets.append(middle + (left, top))
             stripes.append((center, normal, length))
-    if not targets or np.ptp(targets, axis=0).max() > .1*h:
+    # A four-stripe roof gives several pairs. The nameplate can hide
+    # the middle pair, leaving only the two ends of the same awning.
+    if not targets or np.ptp(targets, axis=0).max() > .14*h:
         return None
     x, y = np.mean(targets, axis=0)
     return round(x * width/w), round(y * height/h)
@@ -2756,21 +2765,25 @@ def travel_ui(rgb):
         button_area = rgb[ys, left:edge]
         r, g, b = button_area.transpose(2, 0, 1)
         teal = (r < 85) & (g > 105) & (g < 166) & (b >= 104) & (b < 193)
+        # The quest destination uses a gold Go button, including the
+        # compact Town card. Neither a gold card nor a lock is clickable.
+        quest = (r > 190) & (g > 128) & (g < 202) & (b < 87)
+        button = teal | quest
         # Lucky Waters uses a yellow card for both the current and a remote
         # destination. A visited one has the small "you are here" caption.
-        if lucky[ys, xs].mean() > .65 and teal.mean() < .03:
+        if lucky[ys, xs].mean() > .65 and button.mean() < .03:
             caption = (r < 180) & (g < 158) & (b < 163)
             middle = caption[h // 3:2 * h // 3, h // 2:-h // 5]
             highlighted = middle.any(axis=0).mean() > .4
-        labels, _ = ndimage.label(teal)
+        labels, _ = ndimage.label(button)
         for by, bx in ndimage.find_objects(labels):
             bh, bw = by.stop - by.start, bx.stop - bx.start
             if not (.57 * h < bh < .82 * h and 1.45 < bw / bh < 1.85):
                 continue
             cx, cy = (bx.start + bx.stop) // 2, (by.start + by.stop) // 2
-            if abs(cy - h / 2) > h * .1 or teal[by, bx].mean() < .62:
+            if abs(cy - h / 2) > h * .1 or button[by, bx].mean() < .62:
                 continue
-            # Require pale Go lettering surrounded on both sides by the teal fill.
+            # Require pale Go lettering inside the button fill.
             lettering = button_area[cy - bh // 4:cy + bh // 4, cx - bw // 4:cx + bw // 4]
             if (lettering.min(axis=2) >= 170).mean() < .12:
                 continue
@@ -2778,7 +2791,7 @@ def travel_ui(rgb):
             break
         # A highlighted quest with Go is a destination, not "you are here".
         if highlighted and name not in places:
-            if current is not None or teal.mean() >= .03:
+            if current is not None or button.mean() >= .03:
                 return None
             current = name
     return {'x': close, 'current': current, 'places': places}

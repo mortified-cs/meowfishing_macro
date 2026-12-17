@@ -42,7 +42,7 @@ def beach_travel(current="The beach", *, town_go=True, gold_quest=False):
         if name in ("Crystal cave", "Ice lake") or (name == "Town" and not town_go):
             rgb[top+34:top+52, edge-62:edge-38] = dark
             continue
-        # Only the center of the teal button is clickable, never the row.
+        # Only the center of the Go button is clickable, never the row.
         cx = edge - 57
         rgb[top+12:top+65, cx-43:cx+44] = (42, 127, 127)
         for dx in (-17, 3):
@@ -369,6 +369,49 @@ class RouteTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["w", "s"])
         self.assertIs(heading.call_args.args[0], macro["shore_data"]()["second_The marsh"])
         merchant.trade.assert_called_once_with(dry_run=False)
+
+    def test_gold_quest_go_is_a_button_only_with_lettering(self):
+        for current in ("The beach", "Creek woods", "The marsh"):
+            with self.subTest(current=current):
+                frame = beach_travel(current)
+                # A gold Town Go beside Your house. The gold quest outline
+                # and yellow Lucky Waters card must never count as buttons.
+                town = frame[180:257]
+                town[(town == (42, 127, 127)).all(axis=2)] = (216, 164, 32)
+                town[:2] = (216, 164, 32)
+                frame[430:507, 116:695] = (250, 221, 125)
+                frame[460:480, 633:657] = (42, 34, 48)
+                menu = macro["travel_ui"](frame)
+                self.assertEqual(menu["current"], current)
+                self.assertEqual(menu["places"]["Town"], (367, 218))
+                self.assertNotIn("Crystal cave", menu["places"])
+                town[29:48, 345:389] = (216, 164, 32)
+                self.assertNotIn("Town", macro["travel_ui"](frame)["places"])
+
+    def test_tracking_four_stripes_under_a_nameplate_and_creek_tint(self):
+        for area, fabric, pale in [("The marsh", (83, 138, 74), (178, 189, 183)),
+                                   ("Creek woods", (156, 134, 122), (164, 193, 175))]:
+            with self.subTest(area=area):
+                scene = marsh_view(height=480, roof=False, cover=False, offset=(320, -100))
+                y, x = round(240-100*480/988), round(scene.shape[1]/2+320*480/988)
+                # Four pale stripes form two separate pairs when the center
+                # is hidden. Keep the gold sign in view beside the roof.
+                scene[y-52:y+52, x-56:x+14] = fabric
+                for dy in (-39, -13, 13, 39):
+                    scene[y+dy-6:y+dy+6, x-56:x+14] = pale
+                scene[y-6:y+6, x-45:x+6] = (42, 34, 48)
+                point = macro["stall_walk_target"](area, scene)
+                self.assertIsNotNone(point)
+                self.assertAlmostEqual(point[0], x-21, delta=3)
+                self.assertAlmostEqual(point[1], y, delta=3)
+
+    def test_lower_coin_near_hotbar_is_not_the_bag(self):
+        scene = marsh_view(height=494, roof=False, cover=False, offset=(285, -120))
+        # Put the whole sign in the bottom of the view, beside the hotbar.
+        scene = np.roll(scene, 310, axis=0)
+        self.assertEqual(len(list(macro["_coin_signs"](scene))), 1)
+        scene = np.roll(scene, -100, axis=1)
+        self.assertEqual(list(macro["_coin_signs"](scene)), [])
 
     def test_beach_quest_above_split_town_row(self):
         menu = macro["travel_ui"](beach_travel())
