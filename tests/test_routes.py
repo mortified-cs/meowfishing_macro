@@ -108,7 +108,7 @@ class RouteTests(unittest.TestCase):
                                     np.zeros((360, 640, 3), dtype=np.uint8))
                 trip.step.side_effect = lambda *args: visible.update(prompt=True)
                 trip.wait = Mock(side_effect=lambda detector, timeout: detector(run.capture()))
-                with patch.dict(env, has_shop_prompt=lambda frame: frame == "prompt",
+                with patch.dict(env, has_shop_prompt=lambda frame: isinstance(frame, str) and frame == "prompt",
                                 rod_slot=lambda frame: True):
                     self.assertTrue(trip.find_stall())
                 trip.locate.assert_called_once_with(place)
@@ -157,7 +157,7 @@ class RouteTests(unittest.TestCase):
                             np.zeros((360, 640, 3), dtype=np.uint8))
         trip.step.side_effect = lambda *args: visible.update(prompt=True)
         trip.wait = Mock(side_effect=lambda detector, timeout: detector(run.capture()))
-        with patch.dict(env, has_shop_prompt=lambda frame: frame == "prompt",
+        with patch.dict(env, has_shop_prompt=lambda frame: isinstance(frame, str) and frame == "prompt",
                         rod_slot=lambda frame: True):
             self.assertTrue(trip.find_stall())
         self.assertEqual(run.biome, "Town")
