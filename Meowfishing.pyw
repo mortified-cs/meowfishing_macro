@@ -4481,7 +4481,7 @@ class Panel:
         self._row(164,'open_crates','Open crates','crate')
         self._line([LEFT+17,191,RIGHT-17,191],LINE)
         self._row(224,'auto_sell','Auto sell at local stalls','coins',not a.running,
-                  'Sell at 900 fish · Town, Creek Woods or The Marsh.')
+                  'Sell every 10 fish · Town, Creek Woods or The Marsh.')
         self._rect((LEFT,272,RIGHT,370),'#301921',10,'#532330')
         self._icon('info',LEFT+27,299,18,PINK)
         self._text(LEFT+51,299,'Local area seller selected automatically',15,PINK,'bold')
