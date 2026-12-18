@@ -2579,24 +2579,33 @@ def _sale_terms(ink, question=False, *, header=False):
     """Read the quantity and price separately from each rendering of an offer."""
     # The smaller header reads "13 fish · +764 coins". The main button
     # reads "Sell 13 fish +764" followed by the coin, outside this crop.
-    gap = 5 if header else 8
-    spans = ndimage.binary_closing(ink.any(axis=0), np.ones(gap, bool))
-    words = [ink[:, span] for span, in ndimage.find_objects(ndimage.label(spans)[0])]
+    # Locate the fixed labels first. The space after a thousands
+    # separator can be wider than a word gap, especially on hover.
+    # Keep the whole price between its anchors for the digit comparison.
+    # In the small "coins" suffix even the i/n gap reaches six pixels.
+    gap = 7 if header else 8
+    mask = ndimage.binary_closing(ink.any(axis=0), np.ones(gap, bool))
+    spans = [span for span, in ndimage.find_objects(ndimage.label(mask)[0])]
     if header:
-        if len(words) != 5 or not _stall_word(words[1], 'fish'):
+        if len(spans) < 5 or not _stall_word(ink[:, spans[1]], 'fish'):
             return None
-        dot = words[2]
-        if dot.shape[1] > 8 or dot.any(axis=1).sum() > 8 or words[4].shape[1] < 30:
+        dot = ink[:, spans[2]]
+        if dot.shape[1] > 8 or dot.any(axis=1).sum() > 8 or spans[-1].stop-spans[-1].start < 30:
             return None
-        quantity, amount = words[0], words[3]
+        quantity = ink[:, spans[0]]
+        price_spans = spans[3:-1]
     else:
-        if (len(words) != (5 if question else 4)
-                or not _stall_word(words[0], 'Sell batch')
-                or not _stall_word(words[2], 'fish')):
+        if (len(spans) < (5 if question else 4)
+                or not _stall_word(ink[:, spans[0]], 'Sell batch')
+                or not _stall_word(ink[:, spans[2]], 'fish')):
             return None
-        if question and not _stall_word(words[3], 'for'):
+        if question and not _stall_word(ink[:, spans[3]], 'for'):
             return None
-        quantity, amount = words[1], words[-1]
+        quantity = ink[:, spans[1]]
+        price_spans = spans[4 if question else 3:]
+    if any(b.start-a.stop > 2*gap for a, b in zip(price_spans, price_spans[1:])):
+        return None
+    amount = ink[:, price_spans[0].start:price_spans[-1].stop]
 
     def parts(word):
         edges = np.flatnonzero(np.diff(np.r_[False, word.any(axis=0), False]))
@@ -2764,14 +2773,22 @@ def stall_ui(rgb):
         # can hide the last word of the Take all back control.
         take_back = selected and (_stall_word(ink[120:163, 1370:1550], 'Take all back') or
                                   _stall_word(ink[120:163, 1370:1450], 'Take'))
-        batch = cards or take_back
         # The rendered count and price in the tray header stay outside the
         # hover effects. Also include the first row of fish names, not moving art.
         tray_id = None
         header = ink[119:164, 975:1320]
-        if cards and header.sum() >= 25:
-            names = np.packbits(ink[260:296, 840:1550]).tobytes()
-            tray_id = (np.packbits(header).tobytes(), int.from_bytes(names, 'big'))
+        summary = selected and header.sum() >= 25
+        batch = cards or take_back or summary
+        if cards and summary:
+            names = ink[260:296, 840:1550]
+            # Preserve the ink and mark antialiased edges separately. Hover
+            # can change a gray edge pixel without changing the text.
+            def edges(area):
+                levels = area.max(axis=2)
+                return int.from_bytes(np.packbits((levels >= 120) & (levels < 150)), 'big')
+
+            tray_id = (np.packbits(header).tobytes(), int.from_bytes(np.packbits(names), 'big'),
+                       edges(panel[119:164, 975:1320]), edges(panel[260:296, 840:1550]))
         offer = _sell_offer(panel, header) if take_back and tray_id else None
         terms = sell = sell_bounds = None
         if offer:
@@ -3222,15 +3239,26 @@ class Merchant:
             return None
         return self.trip.wait(inspect, timeout)
 
-    def _same_tray(self, panel):
-        observed = panel.get('tray_id')
-        if not self.tray_id or not observed:
+    @staticmethod
+    def _matching_trays(first, second):
+        if not first or not second or len(first) != len(second):
             return False
-        header, names = self.tray_id
-        current_header, current_names = observed
-        # At rest the price/count stay identical. A few antialiased name
-        # pixels can flicker when the mouse leaves a card.
-        return header == current_header and (names ^ current_names).bit_count() <= 6
+        header, names, *edges = first
+        current_header, current_names, *fresh = second
+        changed = names ^ current_names
+        if edges:
+            # Only ignore threshold crossings on pixels that were gray
+            # in BOTH frames. Any solid change to a total blocks the click.
+            delta = int.from_bytes(header, 'big') ^ int.from_bytes(current_header, 'big')
+            if delta & ~(edges[0] & fresh[0]):
+                return False
+            changed &= ~(edges[1] & fresh[1])
+        elif header != current_header:
+            return False
+        return changed.bit_count() <= 6
+
+    def _same_tray(self, panel):
+        return self._matching_trays(self.tray_id, panel.get('tray_id'))
 
     def _click(self, panel, control):
         point = panel.get(control)
@@ -3497,7 +3525,7 @@ class Merchant:
             panel = self._stage(panel)
             if not panel:
                 return self._fail('Could not verify selection and Sell button totals')
-            if previous is not None and panel['tray_id'] == previous:
+            if self._matching_trays(previous, panel['tray_id']):
                 self.tray_id = previous
                 return self._fail('Same batch reappeared · Check the inventory')
             previous = panel['tray_id']

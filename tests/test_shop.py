@@ -39,6 +39,12 @@ def hazel_stall(*, count="13", price="764", header_count="13", header_price="764
 
     def number(value, x, y, height, color=plum):
         for digit in value:
+            if digit == ",":
+                # A thousands separator sits below the baseline and has
+                # more space after it than neighboring digits.
+                panel[y+height-4:y+height+int(height*.14), x:x+int(height*.13)] = color
+                x += round(height*.35)
+                continue
             width = round(height * (.42 if digit == "1" else .58))
             glyph = macro["_BAG_DIGITS"][int(digit)].reshape(16, 10)
             stamp(glyph, x, y, width, height, color)
@@ -509,6 +515,86 @@ class UpdatedShopTests(unittest.TestCase):
                     self.assertTrue(ui["ready"] and ui["sell"] and ui["terms"])
                     self.assertEqual(ui["terms"][0], len(changes.get("count", "13")))
                     self.assertTrue(ui["batch"] and ui["take_back"])
+
+    def test_recorded_coins_spacing_and_gray_edges_on_hover(self):
+        frame = hazel_stall(count="18", header_count="18", price="1,362", header_price="1,362")
+        panel = frame[144:930, 158:1762]
+        # In Biscuit's stall the gap between the i and n in coins is
+        # wider than the gap between several digits of the price.
+        row = panel[140, 1140:1320, 0] < 100
+        end = 1140 + np.flatnonzero(row)[-1] + 1
+        panel[131:155, end-30:end-24] = (243, 230, 200)
+        panel[133, end-24:end] = 130
+        panel[260, 880:960] = 130
+        start = macro["stall_ui"](frame)
+        self.assertTrue(start["ready"])
+        merchant = Merchant(Shop())
+        merchant.tray_id = start["tray_id"]
+        panel[133, end-24:end] = 140
+        panel[260, 880:960] = 140
+        self.assertTrue(merchant._same_tray(macro["stall_ui"](frame)))
+        panel[133, end-24:end] = 220
+        self.assertFalse(merchant._same_tray(macro["stall_ui"](frame)))
+
+    def test_summary_alone_during_redraw_does_not_confirm_sale(self):
+        frame = hazel_stall()
+        panel = frame[144:930, 158:1762]
+        panel[120:163, 1370:1550] = (243, 230, 200)
+        panel[200:344, 833:1040] = (243, 230, 200)
+        ui = macro["stall_ui"](frame)
+        self.assertFalse(Merchant._clear(ui))
+        self.assertIsNone(ui["sell"])
+
+    def test_large_offer_survives_spacing_scaling_and_hover(self):
+        for hover in (False, True):
+            for width in (1612, 1280, 890):
+                with self.subTest(hover=hover, width=width):
+                    frame = hazel_stall(count="493", header_count="493", price="7,042",
+                                        header_price="7,042", hover=hover, cursor=hover)
+                    panel = Image.fromarray(frame[144:930, 158:1762])
+                    scaled = panel.resize((width, round(width*786/1604)), Image.Resampling.BILINEAR)
+                    ui = macro["stall_ui"](np.asarray(scaled))
+                    self.assertTrue(ui["ready"] and ui["batch"] and ui["take_back"])
+                    self.assertEqual(ui["terms"][0], 3)
+                    self.assertIsNone(ui["terms"][1][4])
+                    (left, top), (right, bottom) = ui["sell_bounds"]
+                    x, y = ui["sell"]
+                    self.assertTrue(left < x < right and top < y < bottom)
+
+    def test_large_offer_checks_every_digit_and_separator_before_clicking(self):
+        for count, price in [("492", "7,042"), ("493", "7,043"), ("493", "7,142"),
+                             ("493", "7042"), ("493", "70,42")]:
+            with self.subTest(count=count, price=price):
+                frame = hazel_stall(count=count, price=price, header_count="493", header_price="7,042")
+                ui = macro["stall_ui"](frame)
+                self.assertFalse(ui["ready"])
+                self.assertIsNone(ui["sell"])
+
+    def test_large_batch_clicks_the_verified_button_and_waits_for_clear(self):
+        trip = Shop()
+        merchant = Merchant(trip)
+        amounts = dict(count="493", header_count="493", price="7,042", header_price="7,042")
+        empty, loaded = hazel_stall(loaded=False), hazel_stall(**amounts)
+        hovered = hazel_stall(hover=True, cursor=True, **amounts)
+        clicks = []
+        trip.run.capture = lambda: loaded if len(clicks) == 1 else empty
+        trip.wait = lambda check, timeout: check(trip.run.capture())
+
+        def click(point, verify):
+            self.assertTrue(verify(hovered if clicks else empty))
+            clicks.append(point)
+            return True
+
+        trip.click_point = click
+        staged = merchant._stage(macro["stall_ui"](empty))
+        self.assertIsNotNone(staged)
+        self.assertTrue(merchant._clear(merchant._sell(staged)))
+        self.assertEqual(len(clicks), 2)
+        self.assertEqual(clicks[1], staged["sell"])
+        dialog = hazel_stall(dialog=True, **amounts)
+        self.assertIsNotNone(macro["sale_confirmation"](dialog, staged["terms"]))
+        dialog = hazel_stall(dialog=True, **dict(amounts, price="7,142"))
+        self.assertIsNone(macro["sale_confirmation"](dialog, staged["terms"]))
 
     def test_no_sell_target_for_mismatch_disabled_or_missing_coin(self):
         for changes in (dict(count="12"), dict(price="784"), dict(header_count="3"),
