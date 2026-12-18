@@ -2329,6 +2329,7 @@ _STALL_WORDS = {
     'for': '3e0000300000300000fcfc7f30c67831867030c670307c30',
     '?': '3ffffcfc003f0003ff00fff003fc0003fc0000000000ff00',
     '+': '001e00001e00007e00fffffffffffe007e00007e00007800',
+    'Hazel': '080006880006880006fbdfe6fa46e68a4cc68a50b78bde63',
     'Biscuit': '400002e40012b00002f5de5ff512d29cd3529477d2e5cdd2',
     'Buy': '7e0000c60240fe6363c36336cf3f1c78100c000018000030',
     'Sell': '3c00cce600ccc030ccf87ccc0edccc03f0ccc746dffe7c7f',
@@ -2421,36 +2422,39 @@ def _coin_signs(pixels, *, distant=False):
             yield x, y, size
 
 
-def _biscuit_name(rgb, x, y, size):
-    """Find Biscuit's nameplate under the Town coin pin at the original resolution."""
+def _stall_names(rgb, word, left, top, right, bottom):
+    """Find small backed nameplates in a bounded part of the game view."""
     h = rgb.shape[0]
-    reach = round(1.3*size)
-    left, top = max(0, x-reach), y+size//2
-    if top >= .48*h:
-        return None
-    patch = rgb[top:y+2*size, left:x+reach]
+    patch = rgb[top:bottom, left:right]
+    if not patch.size:
+        return
     dark = patch.max(axis=2) < 108
     # The dark plate can merge with the stall or the coin outline. Group
     # adjacent letters instead, then check the backing and the actual word.
     brightness = patch.min(axis=2)
-    ink = brightness > 148
+    ink = brightness > (140 if word == 'Hazel' else 148)
     words = ndimage.binary_closing(ink, np.ones((1, max(3, round(.006*h))), bool))
     for rows, cols in ndimage.find_objects(ndimage.label(words)[0]):
         height, width = rows.stop-rows.start, cols.stop-cols.start
         if not (.032*h < width < .075*h and .009*h < height < .024*h
-                and 2.5*height < width < 4.6*height):
+                and (2.1 if word == 'Hazel' else 2.5)*height < width < 4.6*height):
             continue
         cx, cy = left+(cols.start+cols.stop)//2, top+(rows.start+rows.stop)//2
-        if abs(cx-x) > .6*size or cy >= .48*h:
-            continue
         pad = max(1, height//3)
         plate = dark[max(0, rows.start-pad):rows.stop+pad, max(0, cols.start-pad):cols.stop+pad]
         if plate.mean() < .55:
             continue
         # At small sizes a single antialiased edge can change a glyph.
         # Check both the full strokes and their brighter cores in place.
-        if (_stall_word(ink[rows, cols], 'Biscuit')
-                or (height < 14 and _stall_word(brightness[rows, cols] > 158, 'Biscuit'))):
+        if (_stall_word(ink[rows, cols], word)
+                or (height < 14 and _stall_word(brightness[rows, cols] > 158, word))):
+            yield cx, cy
+
+
+def _biscuit_name(rgb, x, y, size):
+    reach = round(1.3*size)
+    for cx, cy in _stall_names(rgb, 'Biscuit', max(0, x-reach), y+size//2, x+reach, y+2*size):
+        if abs(cx-x) <= .6*size and cy < .48*rgb.shape[0]:
             return cx, cy
     return None
 
@@ -2464,7 +2468,15 @@ def stall_walk_target(place, rgb):
     w = round(width * h / height)
     pixels = np.asarray(Image.fromarray(rgb).resize((w, h), Image.Resampling.BOX))
     targets = []
-    for cx, cy, size in _coin_signs(pixels, distant=place == 'Town'):
+    signs = list(_coin_signs(pixels, distant=place == 'Town'))
+    if not signs and place == 'Creek woods':
+        # The quest bar can hide Hazel's coin when looking straight down.
+        # Require her full name AND the striped roof directly underneath.
+        names = list(_stall_names(rgb, 'Hazel', width//4, 0, 3*width//4, height//4))
+        if len(names) == 1:
+            nx, ny = names[0]
+            signs.append((nx*w/width, ny*h/height, None))
+    for cx, cy, size in signs:
         # The Town awning is strongly foreshortened on arrival. Its coin
         # and name are readable before the overhead view hides both.
         if place == 'Town':
@@ -2530,7 +2542,9 @@ def stall_walk_target(place, rgb):
                 sx, sy = np.rint(samples).astype(int).T
                 if (0 <= sx.min() and sx.max() < patch.shape[1] and 0 <= sy.min()
                         and sy.max() < patch.shape[0] and colored[sy, sx].mean() >= .73):
-                    targets.append(middle + (left, top))
+                    roof = middle + (left, top)
+                    if size is not None or np.hypot(roof[0]-cx, roof[1]-cy) < .10*h:
+                        targets.append(roof)
             stripes.append((center, normal, length))
     # A four-stripe roof gives several pairs. The nameplate can hide
     # the middle pair, leaving only the two ends of the same awning.
@@ -3795,7 +3809,7 @@ class Trip:
                 return other, quality
         return angle, score
 
-    def locate(self, place, label=None, *, seeking_seller=False):
+    def locate(self, place, label=None, *, seeking_seller=False, after_jump=False):
         """Identify a spawn or the chosen bank, correcting camera yaw in place."""
         data = shore_data()
         self.run.report('Checking landmarks · ' + place)
@@ -3808,23 +3822,34 @@ class Trip:
             if (score >= threshold and max(abs(dx),abs(dy)) <= 3 and rod_slot(frame) is not None
                     and (label != 'marshlocal2' or score >= endpoint_score(data[label], frame))):
                 return 'ready'
-        self.step('zoom', -14, False)
-        self.step('tilt', 22, False)
-        # A portal or tree may push the camera against the avatar until
-        # the view is overhead. Restore its distance after changing pitch.
-        self.step('zoom', -12, False)
+        if seeking_seller and after_jump and place in ('Creek woods', 'The marsh'):
+            # Hazel and Tansy can be seen from directly above spawn. Set
+            # pitch before zooming out so trees don't push the camera in.
+            self.run.report(f'Looking straight down for {SELLERS[place]}')
+            self.step('tilt', 44, False)
+            if not self.active():
+                return None
+            self.step('zoom', -26, False)
+        else:
+            self.step('zoom', -14, False)
+            self.step('tilt', 22, False)
+            # A portal or tree may push the camera against the avatar until
+            # the view is overhead. Restore its distance after changing pitch.
+            self.step('zoom', -12, False)
         rate, previous, scans = 1.615, None, 0
         best_turn, stalled = 181, 0
         town_search = seeking_seller and place == 'Town'
-        checked_town_view = False
+        checked_town_view = after_jump
         for _ in range(10):
             if not self.active():
                 return None
             frame = self.run.capture()
-            # A seller in view takes priority over rotating toward a spawn
-            # reference. A shore return still requires real terrain alignment.
-            if seeking_seller and seller_sighting(place, frame):
-                return 'seller'
+            # At a Town landing a distant name must not bypass the walk
+            # out of the square. A real interaction banner always wins.
+            if seeking_seller:
+                sighting = seller_sighting(place, frame)
+                if sighting == 'prompt' or (sighting and not (town_search and after_jump)):
+                    return 'seller'
             if rod_slot(frame) is None:
                 return None
             angle, score = self.spawn_heading(place, frame)
@@ -3865,10 +3890,13 @@ class Trip:
                             return 'checkpoint'
             if score >= .60:
                 self.verified_landmark = True
-            if town_search and not checked_town_view and score >= .55 and abs(angle) < 3:
-                # Biscuit is beyond the top of the overhead spawn view.
-                # Lower the pitch in place, then restore and recheck the
-                # heading before permitting any blind search movements.
+                # The fountain view in Town already faces along the square.
+                # A small yaw difference is corrected by tracking the stall.
+                if town_search and abs(angle) <= 9:
+                    return 'spawn'
+            if town_search and not checked_town_view and .55 <= score < .60 and abs(angle) < 3:
+                # Only try a lower angle when we are already in Town and
+                # cannot confirm spawn. Restore and recheck before walking.
                 checked_town_view = True
                 self.run.report('Town · Checking for Biscuit below the coin sign')
                 for _ in range(2):
@@ -4056,59 +4084,108 @@ class Trip:
 
 
     def _approach_stall(self, place, point):
-        """Use short camera-relative steps while tracking the same stall or nameplate."""
-        self.run.report(f'Approaching {SELLERS[place]} · Watching for Shop / Sell')
+        """Hold movement through successive captures. Only a banner means arrival."""
+        # A missing starting point is allowed only on the verified Town path.
+        forward = point is None and place == 'Town'
+        if point is None and not forward:
+            return False
+        seller = SELLERS[place]
+        if forward:
+            self.run.report('Town · Walking straight forward for 2 seconds')
+        else:
+            self.run.report(f'Approaching {seller} · Watching for Shop / Sell')
+        held = set()
+
+        def steer(keys):
+            # Keep W down through W -> WD, and D down through WD -> D.
+            for key in held.difference(keys):
+                keyboard(*self.KEYS[key], 2, 0)
+                held.remove(key)
+            for key in keys:
+                if key not in held and self.active():
+                    keyboard(*self.KEYS[key], 0, 0)
+                    held.add(key)
+
         recording = getattr(self.run, 'sale_recording', None)
-        last_distance = None
-        for _ in range(10):
-            if self.run.stop.wait(.1) or not self.active():
-                return False
-            frame = self.run.capture()
-            if has_shop_prompt(frame):
-                return True
-            if rod_slot(frame) is None:
-                self.seller_failure = 'Seller route paused · Fishing controls missing'
-                return False
-            target = stall_walk_target(place, frame)
-            if not target and place == 'Town':
-                # A passing player can briefly cover Biscuit's name. Wait
-                # in place and require a fresh marker or the real prompt.
-                def reacquire(view):
-                    if has_shop_prompt(view):
-                        return 'prompt'
-                    if rod_slot(view) is not None:
-                        return stall_walk_target(place, view)
-                target = self.wait(reacquire, .8)
-                if target == 'prompt':
+        best = None
+        started = time.monotonic()
+        try:
+            if forward:
+                steer('w')
+            while self.active():
+                if self.run.stop.wait(.04) or not self.active():
+                    return False
+                frame = self.run.capture()
+                if not self.active():
+                    return False
+                if has_shop_prompt(frame):
                     return True
-            h, w = frame.shape[:2]
-            # Reject a moving marker before the first step and a jump to an
-            # unrelated target afterwards. Never walk on the previous frame.
-            limit = .04 if last_distance is None else .16
-            if not target or np.hypot(target[0]-point[0], target[1]-point[1]) > limit*h:
-                break
-            dx, dy = target[0]-w/2, target[1]-h/2
-            distance = np.hypot(dx, dy) / h
-            if distance < .065 or (last_distance is not None and distance >= last_distance-.008):
-                break
-            if recording:
-                recording.note('Tracking seller stall', target)
-            key = ''
-            if abs(dy) > .42*abs(dx):
-                key += 'w' if dy < 0 else 's'
-            if abs(dx) > .42*abs(dy):
-                key += 'a' if dx < 0 else 'd'
-            if not self.active():
-                return False
-            self.step(key, .20 if distance > .2 else .10, False)
-            if self.wait(has_shop_prompt, .45):
-                return True
-            point, last_distance = target, distance
-        # A late banner can replace the sign as the character enters range.
+                if rod_slot(frame) is None:
+                    self.seller_failure = 'Seller route paused · Fishing controls missing'
+                    return False
+                if forward:
+                    if time.monotonic() - started < 2:
+                        continue
+                    steer('')
+                    forward = False
+                    self.run.report('Town · Looking for Biscuit beside the square')
+                    started = time.monotonic()
+                    # This frame was captured with W still down. Compare
+                    # two new views after release, once the camera settles.
+                    continue
+                target = stall_walk_target(place, frame)
+                if not target:
+                    # Never coast on a stale marker while waiting for a
+                    # player or the quest banner to uncover the stall.
+                    steer('')
+                    target = self.wait(lambda view: seller_sighting(place, view)
+                                       if rod_slot(view) is not None else None, .8)
+                    if target == 'prompt':
+                        return True
+                    if not target or not self.active():
+                        break
+                h, w = frame.shape[:2]
+                if point is None:
+                    # Confirm the first post-walk sighting before steering.
+                    point = target
+                    continue
+                limit = .04 if best is None else .16
+                if np.hypot(target[0]-point[0], target[1]-point[1]) > limit*h:
+                    break
+                dx, dy = target[0]-w/2, target[1]-h/2
+                distance = np.hypot(dx, dy) / h
+                now = time.monotonic()
+                if distance < .065 or now-started >= 4:
+                    break
+                # Consecutive captures can show the same game tick. Check
+                # progress over time, not on each individual frame.
+                if best is None or distance < best-.008:
+                    best, progressed = distance, now
+                elif now-progressed >= .8 or distance > best+.09:
+                    break
+                # Different thresholds for adding and releasing an axis
+                # prevent rapid changes of direction along a diagonal.
+                vertical = 'w' if dy < 0 else 's'
+                side = 'a' if dx < 0 else 'd'
+                keys = ''
+                if abs(dy) > (.32 if vertical in held else .42)*abs(dx):
+                    keys += vertical
+                if abs(dx) > (.32 if side in held else .42)*abs(dy):
+                    keys += side
+                if set(keys) != held:
+                    if recording:
+                        recording.note('Walking to ' + seller + ' · ' + keys.upper(), target)
+                    steer(keys)
+                point = target
+        finally:
+            steer('')
+        if not self.active():
+            return False
+        # The banner can replace the marker just as we reach the counter.
         if self.wait(has_shop_prompt, 1.1):
             return True
         if self.active() and rod_slot(self.run.capture()) is not None:
-            self.run.report(f'{SELLERS[place]} · No Shop / Sell prompt after approach')
+            self.run.report(f'{seller} · No Shop / Sell prompt after approach')
             self.search_exhausted = True
         return False
 
@@ -4173,23 +4250,27 @@ class Trip:
 
         if not self.active():
             return False
+        landed = current != place
         sighting = look(self.run.capture())
-        if sighting:
+        if sighting == 'prompt' or (sighting and not landed):
             return approach(sighting)
-        # Normally we start at the shore. Reset to spawn at most once.
-        here = self.locate(place, seeking_seller=True)
+        # A verified teleport needs the destination's own camera setup.
+        if landed:
+            here = self.locate(place, seeking_seller=True, after_jump=True)
+        else:
+            here = self.locate(place, seeking_seller=True)
         if here is None:
-            if (current != place or not menu['places'] or not self.active()
+            if (landed or not menu['places'] or not self.active()
                     or rod_slot(self.run.capture()) is None or not self.jump(place)):
                 return fail('Seller route paused · Could not verify ' + place + ' spawn')
-            here = self.locate(place, seeking_seller=True)
+            here = self.locate(place, seeking_seller=True, after_jump=True)
         if not self.active():
             return False
         frame = self.run.capture()
         sighting = look(frame)
         if here == 'seller' and not sighting:
             sighting = self.wait(look, .8)
-        if sighting:
+        if sighting == 'prompt' or (sighting and not (place == 'Town' and here == 'spawn')):
             return approach(sighting)
         if here != 'spawn':
             return fail('Seller route paused · Could not verify ' + place + ' spawn')
@@ -4201,29 +4282,7 @@ class Trip:
             recording.note('Searching locally for ' + seller)
         try:
             if place == 'Town':
-                # Walk straight out of the verified spawn until Biscuit is
-                # visible. Once we leave, the spawn landmark is behind us.
-                # Limit the search, then use Travel for a clean miss.
-                limit = 6
-                for step in range(1, limit+1):
-                    if not self.active():
-                        return False
-                    self.run.report(f'Town · Walking forward to find Biscuit ({step}/{limit})')
-                    self.step('w', .42, False)
-                    sighting = self.wait(look, 1.1 if step == limit else .25)
-                    if not self.active():
-                        return False
-                    if sighting:
-                        return approach(sighting)
-                    frame = self.run.capture()
-                    sighting = look(frame)
-                    if sighting:
-                        return approach(sighting)
-                    if rod_slot(frame) is None:
-                        return fail('Seller route paused · Fishing controls missing')
-                self.search_exhausted = True
-                self.run.report('Town · Biscuit out of view after forward search')
-                return False
+                return approach(None)
 
             # Short, reversible probes; only the real Shop / Sell prompt counts.
             probes = (('w', .42), ('d', .42), ('s', .42), ('a', .42),

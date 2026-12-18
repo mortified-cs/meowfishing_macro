@@ -5,6 +5,7 @@ import sys
 import threading
 import unittest
 from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image
@@ -170,6 +171,38 @@ class RouteTests(unittest.TestCase):
         run.capture = Mock(return_value=np.zeros((360, 640, 3), dtype=np.uint8))
         return run
 
+    def watch_walk(self, run):
+        """Exercise the real key transitions with a virtual clock and no OS input."""
+        walk = SimpleNamespace(now=0, moving=0, held=set(), events=[], frames=[], interrupt=None)
+
+        def keyboard(vk, scan, flags, extra):
+            key = next(k for k in "wasd" if Trip.KEYS[k] == (vk, scan))
+            if flags == 0:
+                self.assertTrue(run.trip.active())
+                self.assertNotIn(key, walk.held)
+                walk.held.add(key)
+            else:
+                self.assertEqual(flags, 2)
+                walk.held.remove(key)
+            walk.events.append(("+" if not flags else "-") + key)
+
+        def advance(seconds):
+            walk.now += seconds
+            if walk.held:
+                walk.moving += seconds
+                walk.frames.append("".join(k for k in "wsad" if k in walk.held))
+                self.assertLess(len(walk.frames), 200, "Unbounded walk")
+                if walk.interrupt:
+                    walk.interrupt()
+            return run.stop.is_set()
+
+        run.stop.wait.side_effect = advance
+        inputs = patch.dict(env, keyboard=keyboard, time=SimpleNamespace(monotonic=lambda: walk.now))
+        inputs.start()
+        self.addCleanup(inputs.stop)
+        self.addCleanup(self.assertFalse, walk.held)
+        return walk
+
     def fishing_session(self):
         run = self.session()
         run.arrived = True
@@ -191,8 +224,9 @@ class RouteTests(unittest.TestCase):
                 trip.back_to_game = Mock(return_value=True)
                 trip.locate = Mock(return_value="spawn")
                 trip.step = Mock()
+                walk = self.watch_walk(run)
                 visible = {"prompt": False}
-                run.capture = Mock(side_effect=lambda: "prompt" if visible["prompt"] else
+                run.capture = Mock(side_effect=lambda: "prompt" if visible["prompt"] or walk.frames else
                                     np.zeros((360, 640, 3), dtype=np.uint8))
                 trip.step.side_effect = lambda *args: visible.update(prompt=True)
                 trip.wait = Mock(side_effect=lambda detector, timeout: detector(run.capture()))
@@ -200,7 +234,11 @@ class RouteTests(unittest.TestCase):
                                 rod_slot=lambda frame: True):
                     self.assertTrue(trip.find_stall())
                 trip.locate.assert_called_once_with(place, seeking_seller=True)
-                trip.step.assert_called_once_with("w", .42, False)
+                if place == "Town":
+                    trip.step.assert_not_called()
+                    self.assertEqual(walk.events, ["+w", "-w"])
+                else:
+                    trip.step.assert_called_once_with("w", .42, False)
                 run._report.assert_any_call("Found " + seller + " · Shop / Sell prompt verified")
 
     def test_seller_search_reverses_probe_and_stops_if_alignment_is_lost(self):
@@ -242,15 +280,16 @@ class RouteTests(unittest.TestCase):
         trip.back_to_game = Mock(return_value=True)
         trip.locate = Mock(return_value="spawn")
         trip.step = Mock()
-        visible = {"prompt": False}
-        run.capture = Mock(side_effect=lambda: "prompt" if visible["prompt"] else
+        walk = self.watch_walk(run)
+        run.capture = Mock(side_effect=lambda: "prompt" if walk.frames else
                             np.zeros((360, 640, 3), dtype=np.uint8))
-        trip.step.side_effect = lambda *args: visible.update(prompt=True)
         trip.wait = Mock(side_effect=lambda detector, timeout: detector(run.capture()))
         with patch.dict(env, has_shop_prompt=lambda frame: isinstance(frame, str) and frame == "prompt",
                         rod_slot=lambda frame: True):
             self.assertTrue(trip.find_stall())
         self.assertEqual(run.biome, "Town")
+        trip.step.assert_not_called()
+        self.assertEqual(walk.events, ["+w", "-w"])
         trip.locate.assert_called_once_with("Town", seeking_seller=True)
         run._report.assert_any_call("Found Biscuit · Shop / Sell prompt verified")
 
@@ -392,22 +431,25 @@ class RouteTests(unittest.TestCase):
         trip.step = Mock()
         trip.click_point = Mock()
         trip.wait = lambda detector, timeout: detector(run.capture())
+        walk = self.watch_walk(run)
         blank, visible = run.capture.return_value, town_view()
         run.capture.side_effect = lambda: blank if trip.step.call_count < 3 else visible
         trip.spawn_heading = Mock(side_effect=AssertionError("Turned past Biscuit"))
-        with patch.dict(env, rod_slot=lambda _: True, has_shop_prompt=lambda _: trip.step.call_count == 4):
+        with patch.dict(env, rod_slot=lambda _: True, has_shop_prompt=lambda _: bool(walk.frames)):
             self.assertTrue(trip.find_stall())
-        self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["zoom", "tilt", "zoom", "wd"])
+        self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["zoom", "tilt", "zoom"])
+        self.assertEqual(walk.frames, ["wd"])
         trip.click_point.assert_not_called()
 
-    def test_overhead_town_looks_for_biscuit_before_probing(self):
+    def test_uncertain_local_town_view_checks_biscuit_before_probing(self):
         for when in ("found", "hidden", "stopped", "lost"):
             with self.subTest(when=when):
                 run = self.session("Town", "Town")
                 trip = run.trip
                 trip.open_map = Mock(return_value=dict(current="Town", places={}))
-                trip.spawn_heading = Mock(side_effect=[(0, .61)] + [(95, .3)] * 6)
+                trip.spawn_heading = Mock(side_effect=[(0, .58)] * 2 + [(95, .3)] * 6)
                 trip.wait = lambda detector, timeout: detector(run.capture())
+                walk = self.watch_walk(run)
                 blank, visible = run.capture.return_value, town_view()
                 run.capture.return_value = blank
 
@@ -417,18 +459,21 @@ class RouteTests(unittest.TestCase):
                             run.stop.set()
                         if when in ("found", "lost"):
                             run.capture.return_value = visible
-                    if key == "wd":
-                        run.capture.return_value = blank
 
+                def obstruct():
+                    run.capture.return_value = blank
+
+                walk.interrupt = obstruct
                 trip.step = Mock(side_effect=step)
                 trip.click_point = Mock()
                 with patch.dict(env, rod_slot=lambda _: True,
-                                has_shop_prompt=lambda _: when == "found" and trip.step.call_count == 5):
+                                has_shop_prompt=lambda _: when == "found" and bool(walk.frames)):
                     self.assertEqual(trip.find_stall(), when == "found")
                 actions = [c.args[:2] for c in trip.step.call_args_list]
                 self.assertEqual(actions[3], ("tilt", -18))
                 walks = [key for key, _ in actions if key not in ("tilt", "zoom", "pan")]
-                self.assertEqual(walks, ["wd"] if when in ("found", "lost") else [])
+                self.assertEqual(walks, [])
+                self.assertEqual(walk.frames, ["wd"] if when in ("found", "lost") else [])
                 if when == "hidden":
                     self.assertIn(("tilt", 36), actions)
                     self.assertGreater(trip.spawn_heading.call_count, 1)
@@ -446,8 +491,10 @@ class RouteTests(unittest.TestCase):
                 with patch.dict(env, rod_slot=lambda _: True, seller_sighting=lambda *_: None):
                     self.assertEqual(trip.locate("Town", seeking_seller=True), expected)
                 self.assertEqual(trip.spawn_heading.call_args_list[1].args[1].shape, (1080, 1920, 3))
-                self.assertEqual([c.args[0] for c in trip.step.call_args_list],
-                                 ["zoom", "tilt", "zoom", "tilt", "tilt", "tilt"])
+                camera = ["zoom", "tilt", "zoom"]
+                if not expected:
+                    camera.extend(["tilt", "tilt", "tilt"])
+                self.assertEqual([c.args[0] for c in trip.step.call_args_list], camera)
                 self.assertEqual(trip.verified_landmark, expected == "spawn")
 
     def test_town_waits_for_a_fresh_name_after_a_player_passes(self):
@@ -455,26 +502,34 @@ class RouteTests(unittest.TestCase):
         trip = run.trip
         trip.step = Mock()
         trip.click_point = Mock()
+        walk = self.watch_walk(run)
         first = town_view()
         hidden = town_view(name=None)
         closer = town_view(offset=(220, -132))
-        run.capture.side_effect = [first, first, hidden, hidden, closer, closer]
+        run.capture.side_effect = [first, first, hidden, closer, closer]
         trip.wait = lambda detector, timeout: detector(run.capture())
-        with patch.dict(env, rod_slot=lambda _: True, has_shop_prompt=lambda _: trip.step.call_count == 2):
+        with patch.dict(env, rod_slot=lambda _: True, has_shop_prompt=lambda _: len(walk.frames) == 2):
             self.assertTrue(trip.find_stall())
-        self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["wd", "wd"])
+        self.assertEqual(walk.frames, ["wd", "wd"])
+        self.assertCountEqual(walk.events[2:4], ["-w", "-d"])
+        self.assertEqual(walk.events[4:6], ["+w", "+d"])
+        trip.step.assert_not_called()
         trip.click_point.assert_not_called()
 
     def test_visible_stall_guides_walk_until_prompt_then_returns_to_shore(self):
         for area, seller in (("The marsh", "Tansy"), ("Town", "Biscuit"), ("Creek woods", "Hazel")):
             with self.subTest(area=area):
                 run, trip, merchant, recording = self.sale_session("Current spot", area)
+                walk = self.watch_walk(run)
                 views = [marsh_view(offset=p) for p in [(360, -140), (265, -140), (180, -65)]]
-                run.capture.side_effect = lambda: views[min(trip.step.call_count, 2)]
+                run.capture.side_effect = lambda: views[min(len(walk.frames), 2)]
                 trip.click_point = Mock(side_effect=AssertionError("Clicked the sign"))
-                with patch.dict(env, has_shop_prompt=lambda _: trip.step.call_count == 3):
+                with patch.dict(env, has_shop_prompt=lambda _: len(walk.frames) == 3):
                     self.assertFalse(run.visit_stall())
-                self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["d", "wd", "d"])
+                self.assertEqual(walk.frames, ["d", "wd", "wd"])
+                self.assertEqual(walk.events[:2], ["+d", "+w"])
+                self.assertCountEqual(walk.events[2:], ["-w", "-d"])
+                trip.step.assert_not_called()
                 trip.locate.assert_called_once_with(area)  # only on the return
                 run._report.assert_any_call("Found " + seller + " · Shop / Sell prompt verified")
                 merchant.trade.assert_called_once_with(dry_run=False)
@@ -486,13 +541,15 @@ class RouteTests(unittest.TestCase):
         trip = run.trip
         trip.step = Mock()
         trip.wait = lambda detector, timeout: detector(run.capture())
+        walk = self.watch_walk(run)
         scene = marsh_view()
         run.capture.side_effect = lambda: scene if trip.step.call_count >= 3 else run.capture.return_value
         heading = Mock(side_effect=AssertionError("Turned past a visible stall"))
         with patch.dict(env, heading=heading, rod_slot=lambda _: True,
-                        has_shop_prompt=lambda _: trip.step.call_count == 4):
+                        has_shop_prompt=lambda _: bool(walk.frames)):
             self.assertTrue(trip.find_stall())
-        self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["zoom", "tilt", "zoom", "d"])
+        self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["zoom", "tilt", "zoom"])
+        self.assertEqual(walk.events, ["+d", "-d"])
         self.assertEqual(trip.travel, [])
 
     def test_unresponsive_heading_cannot_spin_forever_or_start_walking(self):
@@ -512,8 +569,10 @@ class RouteTests(unittest.TestCase):
                 scene, lost, jumped = marsh_view(), marsh_view(sign=False), marsh_view(offset=(-160, -60))
                 run.capture.return_value = scene
 
-                def move(key, duration, record):
-                    self.assertEqual(key, "d")
+                walk = self.watch_walk(run)
+
+                def move():
+                    self.assertEqual(walk.held, {"d"})
                     if reason == "lost":
                         run.capture.return_value = lost
                     if reason == "jump":
@@ -523,12 +582,16 @@ class RouteTests(unittest.TestCase):
                     if reason == "stop":
                         run.stop.set()
 
-                trip.step.side_effect = move
+                walk.interrupt = move
                 trip.click_point = Mock()
                 with patch.dict(env, has_shop_prompt=lambda _: False,
                                 rod_slot=lambda _: None if reason == "no hotbar" else True):
                     stopped = run.visit_stall()
-                self.assertEqual(trip.step.call_count, 0 if reason == "no hotbar" else 1)
+                trip.step.assert_not_called()
+                self.assertEqual(walk.events, [] if reason == "no hotbar" else ["+d", "-d"])
+                if reason == "blocked":
+                    self.assertGreaterEqual(walk.moving, .8)
+                    self.assertLess(walk.moving, 1)
                 self.assertEqual(stopped, reason in ("pause", "stop", "no hotbar"))
                 trip.click_point.assert_not_called()
                 merchant.trade.assert_not_called()
@@ -643,11 +706,13 @@ class RouteTests(unittest.TestCase):
                     clicks.append(point)
                     return True
 
+                walk = self.watch_walk(run)
                 trip.open_map = lambda: macro["travel_ui"](menu_frame())
                 trip.go = Trip.go.__get__(trip)
                 trip.click_point = click
-                with patch.dict(env, has_shop_prompt=lambda _: trip.current == "Town" and trip.step.called):
+                with patch.dict(env, has_shop_prompt=lambda _: trip.current == "Town" and bool(walk.frames)):
                     self.assertFalse(run.visit_stall())
+                self.assertEqual(walk.events, ["+w", "-w"])
                 self.assertEqual(clicks, [(367, 218), (638, 135)])
                 self.assertEqual([c.args[0] for c in trip.locate.call_args_list], ["Town", "The beach"])
                 run._report.assert_any_call("Looking for Biscuit · Town")
@@ -681,8 +746,9 @@ class RouteTests(unittest.TestCase):
         for area, via in (("Town", "The marsh"), ("Creek woods", "Town"), ("The marsh", "Town")):
             with self.subTest(area=area):
                 run, trip, merchant, recording = self.sale_session("Current spot", area)
+                walk = self.watch_walk(run)
                 trip.locate.side_effect = [None, "spawn", "spawn"]
-                with patch.dict(env, has_shop_prompt=lambda _: trip.step.called,
+                with patch.dict(env, has_shop_prompt=lambda _: trip.step.called or bool(walk.frames),
                                 bag_count=Mock(side_effect=[18, 3])):
                     self.assertFalse(run.visit_stall())
                 self.assertEqual(trip.travel, [via, area, via, area])
@@ -765,15 +831,17 @@ class RouteTests(unittest.TestCase):
                 trip.navigate.assert_not_called()
 
     def test_exhausted_search_returns_once_and_waits_ten_more_fish(self):
-        for area, via, steps in (("Town", "The marsh", 6), ("Creek woods", "Town", 24),
+        for area, via, steps in (("Town", "The marsh", 0), ("Creek woods", "Town", 24),
                                  ("The marsh", "Town", 24)):
             with self.subTest(area=area):
                 run, trip, merchant, recording = self.sale_session(area, area)
+                walk = self.watch_walk(run)
                 with patch.dict(env, has_shop_prompt=lambda _: False, heading=lambda *_: (0, .9)):
                     self.assertFalse(run.visit_stall())
                 self.assertEqual(trip.step.call_count, steps)
                 if area == "Town":
-                    self.assertEqual([c.args for c in trip.step.call_args_list], [("w", .42, False)] * 6)
+                    self.assertEqual(walk.events, ["+w", "-w"])
+                    self.assertAlmostEqual(walk.moving, 2, delta=.05)
                 self.assertEqual(trip.travel, [via, area])
                 trip.navigate.assert_called_once_with(area, False)
                 merchant.trade.assert_not_called()
@@ -790,14 +858,17 @@ class RouteTests(unittest.TestCase):
                                           ("The beach", "The beach", 6), ("Bay", "The beach", 3)):
             with self.subTest(selection=selection, after=after):
                 run, trip, merchant, recording = self.sale_session(selection, current)
+                walk = self.watch_walk(run)
                 hidden, visible = run.capture.return_value, town_view()
-                run.capture.side_effect = lambda: visible if trip.step.call_count >= after else hidden
+                run.capture.side_effect = lambda: visible if len(walk.frames) >= after else hidden
                 trip.spawn_heading = Mock(side_effect=AssertionError("Compared the walk to spawn"))
                 trip.click_point = Mock(side_effect=AssertionError("Clicked a marker"))
-                with patch.dict(env, has_shop_prompt=lambda _: trip.step.call_count == after + 1):
+                with patch.dict(env, has_shop_prompt=lambda _: "wd" in walk.frames):
                     self.assertFalse(run.visit_stall())
-                self.assertEqual([c.args for c in trip.step.call_args_list],
-                                 [("w", .42, False)] * after + [("wd", .20, False)])
+                trip.step.assert_not_called()
+                self.assertEqual(walk.frames, ["w"] * 50 + ["wd"])
+                self.assertEqual(walk.events[:4], ["+w", "-w", "+w", "+d"])
+                self.assertCountEqual(walk.events[4:], ["-w", "-d"])
                 run._report.assert_any_call("Found Biscuit · Shop / Sell prompt verified")
                 merchant.trade.assert_called_once_with(dry_run=False)
                 trip.navigate.assert_called_once_with(current, selection == "Bay")
@@ -807,41 +878,139 @@ class RouteTests(unittest.TestCase):
     def test_town_hands_off_from_name_to_awning_until_shop_prompt(self):
         run, trip, merchant, _ = self.sale_session()
         blank = np.zeros((1080, 1920, 3), np.uint8)
-        views = [blank, blank, town_view(offset=(420, -310))]
+        walk = self.watch_walk(run)
+        views = [town_view(offset=(420, -310))]
         # As the name disappears behind the coin, the warm awning stays
         # visible. Keep the same viewport throughout the approach.
-        for offset in ((330, -180), (305, -90)):
+        for offset in ((330, -180), (305, -70)):
             roof = marsh_view(height=1080, tilt=-.5, offset=offset, cover=False,
                               fabric=(51, 118, 74), stripe_color=(229, 176, 104))
             left = (roof.shape[1] - 1920)//2
             views.append(roof[:, left:left+1920])
         views.append(blank)
-        run.capture.side_effect = lambda: views[trip.step.call_count]
+        run.capture.side_effect = lambda: blank if len(walk.frames) < 50 else views[len(walk.frames)-50]
         trip.click_point = Mock(side_effect=AssertionError("Clicked a marker"))
-        with patch.dict(env, has_shop_prompt=lambda _: trip.step.call_count == 5):
+        with patch.dict(env, has_shop_prompt=lambda _: len(walk.frames) == 53):
             self.assertFalse(run.visit_stall())
-        self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["w", "w", "wd", "wd", "d"])
+        self.assertEqual(walk.frames, ["w"] * 50 + ["wd", "wd", "d"])
+        self.assertEqual(walk.events, ["+w", "-w", "+w", "+d", "-w", "-d"])
+        trip.step.assert_not_called()
         merchant.trade.assert_called_once_with(dry_run=False)
         trip.navigate.assert_called_once_with("Town", False)
+
+    def test_town_landing_holds_forward_before_steering_right(self):
+        for source in ("The beach", "Town"):
+            with self.subTest(source=source):
+                run = self.session("Town", source)
+                trip = run.trip
+                walk = self.watch_walk(run)
+                trip.step = Mock()
+                trip.click_point = Mock()
+                # A same-area trip first needs a detour to reset from shore.
+                if source == "Town":
+                    trip.locate = Mock(side_effect=[None, "spawn"])
+                else:
+                    trip.spawn_heading = Mock(return_value=(7.6, .83))
+                blank = run.capture.return_value
+                name = town_view()
+                moving = marsh_view(offset=(360, -210))
+                right = marsh_view(offset=(360, -110))
+
+                def view():
+                    if not trip.traveled:
+                        return blank
+                    # A distant name on arrival must not skip the forward leg.
+                    if walk.moving < 1.8:
+                        return name
+                    # The last frame while W is held differs from the
+                    # stationary pair as the camera catches up.
+                    return moving if "w" in walk.held else right
+
+                run.capture.side_effect = view
+                with patch.dict(env, rod_slot=lambda _: True,
+                                has_shop_prompt=lambda _: walk.frames.count("d") == 7):
+                    self.assertTrue(trip.find_stall())
+                self.assertEqual(trip.travel, ["Town"] if source != "Town" else ["The marsh", "Town"])
+                if source == "Town":
+                    trip.locate.assert_called_with("Town", seeking_seller=True, after_jump=True)
+                else:
+                    self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["zoom", "tilt", "zoom"])
+                    trip.spawn_heading.assert_called_once()
+                self.assertEqual(walk.frames, ["w"] * 50 + ["d"] * 7)
+                self.assertEqual(walk.events, ["+w", "-w", "+d", "-d"])
+                trip.click_point.assert_not_called()
+
+    def test_fresh_woods_and_marsh_look_down_before_following_the_stall(self):
+        for area in ("Creek woods", "The marsh"):
+            with self.subTest(area=area):
+                run = self.session(area, "Town")
+                trip = run.trip
+                walk = self.watch_walk(run)
+                trip.step = Mock()
+                trip.spawn_heading = Mock(side_effect=AssertionError("Turned past a visible vendor"))
+                trip.click_point = Mock()
+                # Initial perspective differs from the overhead view.
+                before = marsh_view(offset=(-360, -100))
+                overhead = marsh_view(offset=(360, -100))
+                run.capture.side_effect = lambda: overhead if trip.step.called else before
+                with patch.dict(env, rod_slot=lambda _: True,
+                                has_shop_prompt=lambda _: len(walk.frames) >= 5):
+                    self.assertTrue(trip.find_stall())
+                self.assertEqual(trip.travel, [area])
+                self.assertEqual([c.args for c in trip.step.call_args_list],
+                                 [("tilt", 44, False), ("zoom", -26, False)])
+                self.assertEqual(walk.frames, ["d"] * 5)
+                self.assertEqual(walk.events, ["+d", "-d"])
+                trip.click_point.assert_not_called()
+
+    def test_quest_hidden_hazel_coin_requires_both_name_and_nearby_roof(self):
+        for label, roof, offset in (("Hazel", True, -328), ("Hazel", False, -328),
+                                    ("Hazel", True, -120), ("Biscuit", True, -328)):
+            with self.subTest(label=label, roof=roof, offset=offset):
+                frame = marsh_view(height=988, tilt=0, offset=(0, offset), sign=False,
+                                   roof=roof, fabric=(188, 111, 69), stripe_color=(182, 178, 109))
+                bits = np.unpackbits(np.frombuffer(bytes.fromhex(macro["_STALL_WORDS"][label]), np.uint8))
+                letters = np.asarray(Image.fromarray(bits.reshape(8, 24)).resize((44, 17), Image.Resampling.NEAREST))
+                x, y = frame.shape[1]//2, 114
+                frame[y-15:y+15, x-33:x+33] = (64, 47, 48)
+                frame[y-8:y+9, x-22:x+22][letters > 0] = (252, 243, 223)
+                target = macro["stall_walk_target"]("Creek woods", frame)
+                self.assertEqual(bool(target), label == "Hazel" and roof and offset == -328)
+                self.assertIsNone(macro["stall_walk_target"]("The marsh", frame))
+
+    def test_held_movement_releases_on_capture_error(self):
+        run = self.session("The marsh", "The marsh")
+        walk = self.watch_walk(run)
+        frame = marsh_view(offset=(300, -220))
+        run.capture.side_effect = [frame, frame, OSError("Lost capture")]
+        with patch.dict(env, rod_slot=lambda _: True), self.assertRaises(OSError):
+            run.trip.find_stall()
+        self.assertEqual(walk.events[:2], ["+w", "+d"])
+        self.assertCountEqual(walk.events[2:], ["-w", "-d"])
+        self.assertFalse(walk.held)
 
     def test_forward_search_stops_on_interrupt_or_missing_hotbar(self):
         for reason in ("stop", "pause", "no hotbar"):
             with self.subTest(reason=reason):
                 run, trip, merchant, recording = self.sale_session()
 
-                def interrupt(*args):
-                    if trip.step.call_count == 2:
+                walk = self.watch_walk(run)
+
+                def interrupt():
+                    if len(walk.frames) == 2:
                         if reason == "stop":
                             run.stop.set()
                         if reason == "pause":
                             trip.paused = True
 
-                trip.step.side_effect = interrupt
+                walk.interrupt = interrupt
                 trip.click_point = Mock()
                 with patch.dict(env, has_shop_prompt=lambda _: False,
-                                rod_slot=lambda _: True if trip.step.call_count < 2 else None):
+                                rod_slot=lambda _: True if len(walk.frames) < 2 else None):
                     self.assertTrue(run.visit_stall())
-                self.assertEqual([c.args for c in trip.step.call_args_list], [("w", .42, False)] * 2)
+                trip.step.assert_not_called()
+                self.assertEqual(walk.events, ["+w", "-w"])
+                self.assertEqual(walk.frames, ["w", "w"])
                 merchant.trade.assert_not_called()
                 trip.click_point.assert_not_called()
                 trip.navigate.assert_not_called()
