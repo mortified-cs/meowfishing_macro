@@ -2400,7 +2400,9 @@ def _coin_signs(pixels, *, distant=False):
     min_size, min_y = (.038, .025) if distant else (.055, .09)
     for rows, cols in ndimage.find_objects(ndimage.label(cream)[0]):
         size = rows.stop - rows.start
-        if not max(12, min_size*h) < size < .18*h or not .5*size < cols.stop-cols.start < 1.2*size:
+        # The cream pointer can touch the left edge of the pin after
+        # scaling. Its right edge and height still define the circle.
+        if not max(12, min_size*h) < size < .18*h or not .5*size < cols.stop-cols.start < 1.3*size:
             continue
         radius = size / 2
         x, y = cols.stop - radius, rows.start + radius
@@ -2409,7 +2411,6 @@ def _coin_signs(pixels, *, distant=False):
         # Ignore the gold bag icon in the centered hotbar.
         if y > .87*h and abs(x-w/2) < .26*h:
             continue
-        # The right edge and vertical extent survive the overlapping label.
         ys = slice(max(0, int(y-size)), min(h, int(y+size)))
         xs = slice(max(0, int(x-size)), min(w, int(x+size)))
         yy, xx = np.ogrid[ys, xs]
@@ -2423,24 +2424,27 @@ def _coin_signs(pixels, *, distant=False):
 def _biscuit_name(rgb, x, y, size):
     """Find Biscuit's nameplate under the Town coin pin at the original resolution."""
     h = rgb.shape[0]
-    left, top = max(0, x-size), y+size//2
-    # A coin touching the bottom edge leaves no nameplate pixels.
+    reach = round(1.3*size)
+    left, top = max(0, x-reach), y+size//2
     if top >= .48*h:
         return None
-    patch = rgb[top:y+2*size, left:x+size]
+    patch = rgb[top:y+2*size, left:x+reach]
     dark = patch.max(axis=2) < 108
-    for rows, cols in ndimage.find_objects(ndimage.label(dark)[0]):
+    # The dark plate can merge with the stall or the coin outline. Group
+    # adjacent letters instead, then check the backing and the actual word.
+    ink = patch.min(axis=2) > 158
+    words = ndimage.binary_closing(ink, np.ones((1, max(3, round(.006*h))), bool))
+    for rows, cols in ndimage.find_objects(ndimage.label(words)[0]):
         height, width = rows.stop-rows.start, cols.stop-cols.start
-        if (width < .035*h or not 2.1*height < width < 3.4*height
-                or dark[rows, cols].mean() < .55):
+        if not (.032*h < width < .075*h and .009*h < height < .024*h
+                and 2.5*height < width < 4.6*height):
             continue
         cx, cy = left+(cols.start+cols.stop)//2, top+(rows.start+rows.stop)//2
         if abs(cx-x) > .6*size or cy >= .48*h:
             continue
-        plate = patch[rows, cols]
-        letters = plate[round(.15*height):round(.89*height),
-                        round(.095*width):round(.905*width)]
-        if _stall_word(letters.min(axis=2) > 148, 'Biscuit'):
+        pad = max(1, height//3)
+        plate = dark[max(0, rows.start-pad):rows.stop+pad, max(0, cols.start-pad):cols.stop+pad]
+        if plate.mean() >= .55 and _stall_word(ink[rows, cols], 'Biscuit'):
             return cx, cy
     return None
 
@@ -2463,22 +2467,30 @@ def stall_walk_target(place, rgb):
                 targets.append(np.array([name[0]*w/width, name[1]*h/height]))
                 continue
             # A tiny badge alone is not evidence for the roof detector.
-            if size <= .055*h or cy <= .09*h:
+            if size <= .055*h:
                 continue
         left, top = max(0, round(cx-.26*h)), max(0, round(cy-.26*h))
         patch = pixels[top:round(cy+.26*h), left:round(cx+.26*h)].astype(np.int16)
         r, g, b = patch.transpose(2, 0, 1)
         saturation = np.ptp(patch, axis=2)
-        # Require alternating colored and light stripes. Adjust for the
-        # observed green Marsh awning and the tinted Creek Woods fabric.
-        colored = saturation > 32
         pale = (r > 95) & (r < 229) & (saturation < 23)
-        if place == 'The marsh':
+        # In sunset lighting the cream stripes turn yellow or tan.
+        warm = (r > 145) & (g > 125) & (b > 70) & (g > b+30) & (g < b+95)
+        if place == 'Town':
+            pale |= warm & (r > g+30) & (r < g+73)
+            colored = (g > r+12) & (g > b+10)
+        elif place == 'The marsh':
+            pale |= warm & (r > g+8) & (r < g+32)
             colored = (g > r+8) & (g > b+12) & (g < 210)
-        elif place == 'Creek woods':
+        else:  # Creek Woods
+            pale |= warm & (np.abs(r-g) < 14)
             # Hazel's pale stripes have a green tint next to brown fabric.
             pale |= (r > 115) & (g > r+8) & (g < r+45) & (b > r) & (g > b)
-            colored |= (r > g+9) & (g > b+3)
+            colored = ~pale & ((saturation > 32) | ((r > g+9) & (g > b+3)))
+        # At an angle the ends of Hazel's stripes are offset by up to
+        # a third of their length. Still require parallel bars and a
+        # contrasting center band.
+        offset_limit = .34 if place == 'Creek woods' else .30
         labels, _ = ndimage.label(ndimage.binary_opening(pale))
         stripes = []
         for label, (rows, cols) in enumerate(ndimage.find_objects(labels), 1):
@@ -2497,7 +2509,8 @@ def stall_walk_target(place, rgb):
             normal, along = axes.T
             for other, axis, other_length in stripes:
                 gap = center - other
-                if (abs(axis @ normal) <= .96 or abs(gap @ along) >= .3*max(length, other_length)
+                if (abs(axis @ normal) <= .96
+                        or abs(gap @ along) >= offset_limit*max(length, other_length)
                         or not 1.45*thickness < abs(gap @ normal) < 2.7*thickness):
                     continue
                 # The NPC name and quest counter can hide the *outer*
@@ -3796,6 +3809,7 @@ class Trip:
         self.step('zoom', -12, False)
         rate, previous, scans = 1.615, None, 0
         best_turn, stalled = 181, 0
+        town_search = seeking_seller and place == 'Town'
         checked_town_view = False
         for _ in range(10):
             if not self.active():
@@ -3808,6 +3822,16 @@ class Trip:
             if rod_slot(frame) is None:
                 return None
             angle, score = self.spawn_heading(place, frame)
+            # Downsampling the Town pavement at different resolutions can
+            # change the landmark score. Accept a second reading only at
+            # the usual confidence and with the same camera direction.
+            if town_search and .55 <= score < .60 and abs(angle) < 3 and frame.shape[0] < 1080:
+                height, width = frame.shape[:2]
+                view = Image.fromarray(frame).resize((round(width*1080/height), 1080),
+                                                     Image.Resampling.BILINEAR)
+                turn, quality = self.spawn_heading(place, np.asarray(view))
+                if quality >= .60 and abs(turn-angle) <= 1:
+                    angle, score = turn, quality
             kind = 'spawn'
             if label and score < .60:
                 if label == 'beachbay':
@@ -3835,8 +3859,7 @@ class Trip:
                             return 'checkpoint'
             if score >= .60:
                 self.verified_landmark = True
-            if (seeking_seller and place == 'Town' and not checked_town_view
-                    and score >= .55 and abs(angle) < 3):
+            if town_search and not checked_town_view and score >= .55 and abs(angle) < 3:
                 # Biscuit is beyond the top of the overhead spawn view.
                 # Lower the pitch in place, then restore and recheck the
                 # heading before permitting any blind search movements.
@@ -3857,11 +3880,16 @@ class Trip:
             if score < .55 or (score < .60 and abs(angle) < 3):
                 if scans >= 3:
                     return None
-                if scans == 2:
-                    self.step('pan', 25, False)
+                if town_search and checked_town_view and score >= .55:
+                    # Already facing forward. Let the view settle instead
+                    # of turning away while a player crosses the square.
+                    self.run.stop.wait(.18)
                 else:
-                    self.step('tilt', 22, False)
-                self.step('zoom', -10, False)
+                    if scans == 2:
+                        self.step('pan', 25, False)
+                    else:
+                        self.step('tilt', 22, False)
+                    self.step('zoom', -10, False)
                 scans += 1
                 previous = None
                 continue
@@ -4022,7 +4050,7 @@ class Trip:
 
 
     def _approach_stall(self, place, point):
-        """Use short camera-relative steps only while the same roof is visible."""
+        """Use short camera-relative steps while tracking the same stall or nameplate."""
         self.run.report(f'Approaching {SELLERS[place]} · Watching for Shop / Sell')
         recording = getattr(self.run, 'sale_recording', None)
         last_distance = None
@@ -4166,6 +4194,31 @@ class Trip:
             recording.in_shop = True
             recording.note('Searching locally for ' + seller)
         try:
+            if place == 'Town':
+                # Walk straight out of the verified spawn until Biscuit is
+                # visible. Once we leave, the spawn landmark is behind us.
+                # Limit the search, then use Travel for a clean miss.
+                limit = 6
+                for step in range(1, limit+1):
+                    if not self.active():
+                        return False
+                    self.run.report(f'Town · Walking forward to find Biscuit ({step}/{limit})')
+                    self.step('w', .42, False)
+                    sighting = self.wait(look, 1.1 if step == limit else .25)
+                    if not self.active():
+                        return False
+                    if sighting:
+                        return approach(sighting)
+                    frame = self.run.capture()
+                    sighting = look(frame)
+                    if sighting:
+                        return approach(sighting)
+                    if rod_slot(frame) is None:
+                        return fail('Seller route paused · Fishing controls missing')
+                self.search_exhausted = True
+                self.run.report('Town · Biscuit out of view after forward search')
+                return False
+
             # Short, reversible probes; only the real Shop / Sell prompt counts.
             probes = (('w', .42), ('d', .42), ('s', .42), ('a', .42),
                       ('w', .78), ('d', .78), ('s', .78), ('a', .78),
