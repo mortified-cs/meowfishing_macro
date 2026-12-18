@@ -105,6 +105,63 @@ class Checks(unittest.TestCase):
             else:
                 self.compare_modes(app)
 
+    def test_ocean_side_control_refreshes_and_passes_to_advanced_run(self):
+        window = tk.Tk()
+        window.withdraw()
+        app = Preview(window, None)
+        self.addCleanup(app.close)
+        panel = app.panel
+        panel._mode(True)
+        panel._switch_tab('Locations')
+        panel._location('Town')
+        self.assertFalse(app.get('ocean_side') or app.get('best_spot'))
+        self.assertEqual(panel._hit(712, 431), 'ocean_side')
+        self.assertEqual(panel._hit(712, 388), 'best_spot')
+        panel.targets['best_spot'][1]()
+        panel._toggle('auto_sell')
+        before = panel._photo
+        panel.targets['ocean_side'][1]()
+        self.assertIsNot(panel._photo, before)
+        self.assertTrue(app.get('ocean_side'))
+        for biome in ('Creek woods', 'The marsh'):
+            panel._location(biome)
+            self.assertIn('ocean_side', panel.targets)
+        panel._location('Ice lake')
+        self.assertNotIn('ocean_side', panel.targets)
+        self.assertNotIn('best_spot', panel.targets)
+        panel._location('Current spot')
+        self.assertIn('ocean_side', panel.targets)
+        panel._location('Town')
+        if sys.platform == 'darwin':
+            permission = patch.object(m['mac_backend'], 'check_permissions', return_value=None)
+            permission.start()
+            self.addCleanup(permission.stop)
+        with patch.dict(env, roblox_window=lambda: 37, foreground=lambda: 37), \
+                patch('threading.Thread') as thread:
+            thread.return_value.is_alive.return_value = True
+            app.hotkeys.put(m['F8'])
+            app.poll()
+            self.assertTrue(app.running and app.run.ocean_side and app.run.best_spot)
+            self.assertEqual((app.run.biome, app.run.bay), ('Town', False))
+            self.assertNotIn('ocean_side', panel.targets)
+            self.assertNotIn('best_spot', panel.targets)
+            app.run.biome, app.run.ocean_side = 'Crystal cave', False
+            with patch.object(panel, '_text', wraps=panel._text) as text:
+                panel.refresh()
+            self.assertIn('Crystal cave · Cave pool', [c.args[2] for c in text.call_args_list])
+            self.assertEqual(panel._sale_area(), 'Crystal cave')
+            panel._toggle('best_spot')
+            self.assertTrue(app.get('best_spot'))
+            panel._toggle('ocean_side')
+            self.assertTrue(app.get('ocean_side'))
+            app.hotkeys.put(m['F9'])
+            app.poll()
+            thread.return_value.is_alive.return_value = False
+            app.poll()
+            self.assertTrue(app.stop.is_set())
+            panel.targets['ocean_side'][1]()
+            self.assertFalse(app.get('ocean_side'))
+
     def test_seller_controls_and_locations(self):
         window = tk.Tk()
         window.withdraw()
@@ -122,7 +179,7 @@ class Checks(unittest.TestCase):
                              ('The marsh', 'Tansy'), ('Current spot', None),
                              ('The beach', 'Biscuit in Town'), ('Bay', 'Biscuit in Town'),
                              ('Ice lake', None),
-                             ('Crystal cave', None)]:
+                             ('Crystal cave', 'Biscuit in Town')]:
             with self.subTest(area=area):
                 panel.targets['Locations'][1]()
                 panel.refresh()

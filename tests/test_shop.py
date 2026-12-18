@@ -392,6 +392,26 @@ class ShopTests(unittest.TestCase):
             self.assertIsNone(Merchant(trip)._confirm(trip.terms, (12, 34)))
         trip.click_point.assert_called_once()
 
+    def test_sold_toast_delays_close_without_another_click(self):
+        for delay in (5.5, 30):
+            with self.subTest(delay=delay):
+                shop = Shop()
+                capture = shop.capture
+                covered_at = []
+
+                def covered():
+                    view = capture()
+                    if view == "prompt" and "x" in shop.actions:
+                        if not covered_at:
+                            covered_at.append(shop.now)
+                        if shop.now - covered_at[0] < delay:
+                            return "Sold toast over the prompt"
+                    return view
+
+                shop.run.capture = covered
+                self.assertEqual(shop.trade(), delay == 5.5)
+                self.assertEqual(shop.actions, ["tab", "add", "sell", "x"])
+
     def test_unverified_close_fails_even_after_tray_clears(self):
         shop = Shop()
         click = shop.click_point

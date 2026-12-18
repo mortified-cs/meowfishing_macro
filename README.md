@@ -67,21 +67,29 @@ Both modes scan the entire Roblox game window on every rod. The macro checks the
 
 **Auto sell is off by default. A sale can permanently sell every eligible fish in your bag, including fish collected before you started.** Protect anything you want to keep. Stop fishing, select **Advanced → Locations**, then enable **Auto sell every 10 fish** in **Fishing**.
 
-| Fishing area | Seller | Return shore |
+| Fishing area | Seller | Local return |
 | --- | --- | --- |
-| Town | Biscuit | Pond |
-| Creek Woods | Hazel | Creek |
-| The Marsh | Tansy | Marsh |
-| The Beach | Biscuit in Town | Beach |
+| Town | Biscuit | Pond or ocean dock |
+| Creek Woods | Hazel | Creek or ocean dock |
+| The Marsh | Tansy | Marsh or ocean dock |
+| The Beach | Biscuit in Town | Beach pond |
+| Crystal Cave | Biscuit in Town | Cave pool |
 | Bay | Biscuit in Town | Bay via The Beach |
 
-- **Current spot** reads the area from Travel. After a trip it uses that area's usual shore. It cannot restore an arbitrary starting position. Choose **Bay** explicitly to return to the Bay side. Ice Lake and Crystal Cave disable selling and keep your switch preference for supported areas.
+Choose where to fish in **Advanced → Locations** before pressing **F8**. Both new switches start off.
+
+- **Best unlocked spot after selling** checks Travel after a confirmed sale. It uses the highest available destination in this order — Crystal Cave pond, Beach pond, The Marsh ocean dock, Creek Woods ocean dock, Town ocean dock. It needs a usable **Go** button or a confirmed current area. Ice Lake is excluded. The next sale uses the seller for the new area. Turn this off to keep returning to your selection.
+- **Use the local ocean dock** changes the shore within Town, Creek Woods or The Marsh. With a named location it also applies to the initial walk. At Town the macro crosses the square and follows the hedge path. In the other two areas it follows the road, turns right at the junction and checks the approach to the pier. It looks for the dock edge and clear water before starting the fishing loop. Best unlocked spot takes priority after a sale.
+- **Current spot** starts where you are. A reset or sale resolves the area from Travel and uses a known shore. The macro cannot restore arbitrary coordinates. The separate **Bay** choice still travels via The Beach. Ice Lake disables selling and keeps the preference for supported areas.
+
+#### What happens during a sale
+
 - The counter advances on collected catch cards. Crates, missed casts and fish already in the bag do not advance it. F9 and F8 preserve progress in the open app. Turning the switch off resets it. Simple mode never sells.
-- The macro checks the current area in Travel. It clicks the teal **Go** button or the gold quest **Go** button and verifies the landing before walking. Beach and Bay trips use **Town → Go** to reach Biscuit and **The Beach → Go** to return. If a button is missing after a recheck, the macro stops.
+- The macro checks the current area in Travel. It clicks the teal **Go** button or the gold quest **Go** button and verifies the landing before walking. The Beach, Bay and Crystal Cave use **Town → Go** to reach Biscuit. If a required button stays unavailable, the macro stops.
 - At a verified Town spawn the macro holds **W** for about two seconds to walk past the fountain. It then looks for Biscuit on the right and steers using the visible name or striped stall. The nearby **Talk** prompt is ignored.
-- After Travel to Creek Woods or The Marsh, the camera looks straight down and zooms out to find Hazel or Tansy. If the quest banner covers Hazel’s coin, her name and nearby striped awning must both be visible.
+- After Travel to Creek Woods or The Marsh, the camera looks straight down and zooms out to find Hazel or Tansy. If the quest banner covers Hazel’s coin, her name and nearby striped awning must both be visible. During a run it can reuse a successful overhead view to adjust the camera once on a later landing. It still needs a fresh sighting before following a vendor. Camera calibration and these visual references expire when you stop.
 - During the approach the macro holds movement keys while checking the screen. It releases them when the prompt appears, the target disappears, progress stalls, Roblox loses focus or you press **F9**. If a search ends cleanly without a prompt, it returns to shore and tries again after 10 more fish.
-- Only a verified **Shop / Sell** prompt allows interaction. The macro clicks it first and tries **E** only if the click fails and the prompt remains. It verifies the open shop and uses **Select all** or **Add all**. The fish count and price in **SELLING** must match the blue-green **Sell … fish** button, including thousands separators. It rechecks on hover before clicking, waits for the tray to stay clear and verifies the shop closed. An uncertain transaction stops the run.
+- Only a verified **Shop / Sell** prompt allows interaction. The macro clicks it first and tries **E** only if the click fails and the prompt remains. It verifies the open shop and uses **Select all** or **Add all**. The fish count and price in **SELLING** must match the blue-green **Sell … fish** button, including thousands separators. It rechecks on hover before clicking, waits for the tray to stay clear and verifies the shop closed. The Sold message can briefly cover the prompt, so the macro waits for it to reappear. An uncertain transaction stops the run.
 - The area determines which seller to look for. Biscuit and Hazel have nameplate checks. Tansy uses the coin and green striped awning. The macro cannot verify a server credit directly. [Live gameplay checks](docs/selling-checks.md) are still needed for each approach and sale.
 
 ### If a route gets stuck
@@ -90,14 +98,14 @@ Advanced mode reads the Travel map again after a teleport. If it loses the route
 
 - **Creek woods** checks the bridge entrance before crossing. **Bay** uses The beach as its travel destination and walks to the Bay side.
 - When fishing in **Town**, the reset goes through The marsh because the game disables travel to your current location.
-- With **Current spot**, a reset first identifies the current area on Travel and returns to its usual shore. Choose a named location to guarantee the intended destination.
+- With **Current spot**, a reset identifies the area on Travel and uses the selected local shore. To stay at a specific location, choose it by name and leave **Best unlocked spot after selling** off.
 - **F9** cancels recovery. Switching away from Roblox pauses input. Simple mode never travels. If a sale is interrupted with the tray open, check the shop before restarting.
 
 ### If the title screen returns
 
 After at least one catch in an Advanced session, the macro checks for the game's title and **Play** button if the hotbar disappears. It verifies the screen again before clicking, tries at most twice and stops if the hotbar never returns. It never relaunches Roblox or clicks a Roblox disconnect prompt.
 
-After Play, a named location sends you back to that shore. With **Current spot**, a respawn can put you in a different area. The macro checks the Travel map and uses that area's usual shore. Choose **The marsh** in Locations if you want to return there even after a respawn. Simple mode never clicks Play. Title recovery has been tested on simulated layouts and still needs a live title-screen test.
+After Play, a named location sends you back to that shore. With **Current spot**, a respawn can put you in a different area. The macro checks the Travel map and uses that area's selected shore. Choose **The marsh** in Locations if you want to return there even after a respawn. Simple mode never clicks Play. Title recovery has been tested on simulated layouts and still needs a live title-screen test.
 
 ### Checking an auto sale
 

@@ -4,7 +4,7 @@ import runpy
 import sys
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from types import SimpleNamespace
 
 import numpy as np
@@ -325,7 +325,7 @@ class RouteTests(unittest.TestCase):
         trip.locate = Mock(return_value="spawn")
         trip.step = Mock()
         trip.wait = Mock(side_effect=lambda detect, timeout: detect(run.capture()))
-        merchant = Mock(batches=1)
+        merchant = Mock(batches=1, failure="Trade failed")
         merchant.trade.return_value = True
         recorder = Mock(enabled=True)
         overrides = patch.dict(env, SaleRecording=lambda: recorder, Merchant=lambda _: merchant,
@@ -1150,6 +1150,281 @@ class RouteTests(unittest.TestCase):
             run.fish()
         run.collect.assert_called_once()
         self.assertFalse(run.trip.travel)
+
+    @staticmethod
+    def ocean_view(path=None, entry=None, edge=None):
+        rgb = np.full((270, 480, 3), (107, 146, 60), np.uint8)
+        if path is not None:
+            rgb[30:160, 224+path:256+path] = (193, 136, 68)
+        if entry is not None:
+            rgb[:entry, :310] = (202, 145, 74)
+        if edge is not None:
+            rgb[:edge+70] = (42, 72, 97)
+            rgb[edge:, :310] = (202, 145, 74)
+        return rgb
+
+    def test_ocean_requires_hedges_and_a_dock_with_water_on_two_sides(self):
+        for scale in (1, 2, 4):
+            with self.subTest(scale=scale):
+                path = self.ocean_view(path=42)
+                dock = self.ocean_view(edge=112)
+                for image in (path, dock):
+                    scaled = np.asarray(Image.fromarray(image).resize((480*scale, 270*scale)))
+                    if image is path:
+                        self.assertAlmostEqual(macro["town_path_offset"](scaled), 42, delta=2)
+                        self.assertEqual(macro["town_dock"](scaled), (None, None))
+                    else:
+                        self.assertIsNone(macro["town_path_offset"](scaled))
+                        self.assertAlmostEqual(macro["town_dock"](scaled)[1], 112, delta=3)
+                path[:, 282:] = 0
+                self.assertIsNone(macro["town_path_offset"](path))
+                dock[112:, 310:] = (107, 146, 60)
+                self.assertIsNone(macro["town_dock"](dock)[1])
+
+    def test_ocean_side_after_sale_uses_town_spawn_and_verifies_each_leg(self):
+        for selection in ("Town", "Current spot"):
+            with self.subTest(selection=selection):
+                run, trip, merchant, recording = self.sale_session(selection, "Town")
+                run.ocean_side = True
+                trip.spawn_heading = Mock(side_effect=[(0, .87), (8, .87)])
+                blank = self.ocean_view()
+                # The shop and Travel are mocked, the walk reads synthetic terrain.
+                def start_walk(place, bay):
+                    run.capture.side_effect = iter([blank]*3 + [self.ocean_view(path=38),
+                        self.ocean_view(path=0), self.ocean_view(entry=90),
+                        self.ocean_view(edge=60), self.ocean_view(edge=112)])
+                    return Trip.navigate(trip, place, bay)
+                trip.navigate = start_walk
+                self.assertFalse(run.visit_stall())
+                merchant.trade.assert_called_once_with(dry_run=False)
+                recording.finish.assert_called_once_with("Sale complete")
+                self.assertEqual(trip.travel, ["The marsh", "Town"])
+                self.assertEqual([call.args[0] for call in trip.step.call_args_list],
+                                 ["pan", "w", "d", "w", "w", "w"])
+                self.assertTrue(run.arrived and run.ocean_side)
+                self.assertTrue(.38 < run.aim[0] < .62 and .16 < run.aim[1] < .31)
+                self.assertEqual(run.biome, "Town")
+                self.assertEqual(run.sale_progress, 0)
+                self.assert_cast_after_walk(run, self.ocean_view(edge=112))
+
+    def test_ocean_side_missing_landmark_or_interruption_stops_movement(self):
+        for reason, count in (("heading", 0), ("hedges", 1), ("entry", 2),
+                              ("water", 3), ("stop", 1), ("focus", 1)):
+            with self.subTest(reason=reason):
+                run = self.session("Town", "Town")
+                trip = run.trip
+                trip.spawn_heading = Mock(return_value=(8, .3 if reason == "heading" else .85))
+                blank = self.ocean_view()
+                path = blank if reason == "hedges" else self.ocean_view(path=0)
+                entry = blank if reason == "entry" else self.ocean_view(entry=114)
+                run.capture.side_effect = [blank, path, entry, blank]
+
+                def interrupt(*args):
+                    if reason == "stop":
+                        run.stop.set()
+                    elif reason == "focus":
+                        trip.paused = True
+
+                trip.step = Mock(side_effect=interrupt)
+                with patch.dict(env, rod_slot=lambda frame: True):
+                    self.assertIsNone(trip._ocean_route("Town", "spawn"))
+                self.assertEqual(trip.step.call_count, count)
+                run.center_pointer.assert_not_called()
+
+    def test_ocean_side_checks_open_water_even_on_existing_dock(self):
+        run = self.session("Town", "Town")
+        run.ocean_side = True
+        trip = run.trip
+        run.capture.return_value = self.ocean_view(edge=110)
+        trip.step, trip.locate = Mock(), Mock()
+        with patch.dict(env, rod_slot=lambda frame: True):
+            self.assertIsNotNone(Trip.navigate(trip, "Town", False))
+            for unsafe in (None, (.75, .25), (.46, .56)):
+                with patch.dict(env, water_target=lambda frame, **kwargs: unsafe):
+                    self.assertIsNone(Trip.navigate(trip, "Town", False))
+        self.assertFalse(trip.travel or trip.step.called or trip.locate.called)
+
+    def assert_cast_after_walk(self, run, frame):
+        """Exercise the fishing loop through equip, mouse down/up and waiting for a bite."""
+        self.assertTrue(run.arrived)
+        self.assertFalse(run.line_out or run.check_existing or run.sale_interrupted)
+        run.capture.side_effect = [frame] * 4
+        run.recover_current_screen = Mock(return_value=False)
+        run.key, run.move = Mock(), Mock()
+        run.wait_for_bite = Mock(side_effect=lambda timeout: run.stop.set())
+        mouse = Mock()
+        meter = Mock(side_effect=[(65, 0), (97, 100)])
+        with patch.dict(env, rod_slot=lambda _: run.key.called, mouse=mouse,
+                        bounds=lambda hwnd: (0, 0, 1920, 1080), get_cursor=lambda _: True,
+                        charge_meter=meter), patch.dict(env, ScreenCapture=MagicMock()):
+            self.assertFalse(run.fish())
+        run.key.assert_called_once_with(0x31, 0x02)
+        x, y = run.default_aim
+        run.move.assert_called_once_with(round(1920*x), round(1080*y))
+        self.assertEqual([call.args[0] for call in mouse.call_args_list], [1, 2, 4])
+        self.assertFalse(run.held)
+        self.assertTrue(run.line_out)
+        run.wait_for_bite.assert_called_once_with(macro["BITE_TIMEOUT"])
+
+    @staticmethod
+    def fork_views(area):
+        marsh = area == "The marsh"
+        half = 36 if marsh else 23
+        blank = np.full((270, 480, 3), (54, 130, 42), np.uint8)
+        fork = blank.copy()
+        fork[:, 212:268] = (150, 126, 74)
+        fork[135-half:135+half, 265:] = (150, 116, 63)
+        path = blank.copy()
+        path[:, 240-half:240+half] = (160, 102, 49)
+        dock = np.full_like(blank, (147, 107, 69) if marsh else (35, 73, 97))
+        dock[112:, 240-half:240+half] = (160, 102, 49)
+        return blank, fork, path, dock
+
+    def test_ocean_forks_walk_turn_verify_dock_and_start_fishing_after_sale(self):
+        for area in ("Creek woods", "The marsh"):
+            with self.subTest(area=area):
+                run, trip, merchant, _ = self.sale_session(area, area)
+                run.ocean_side = True
+                trip.spawn_heading = Mock(return_value=(macro["OCEAN_HEADINGS"][area], .89))
+                blank, fork, path, dock = self.fork_views(area)
+
+                def start_walk(place, bay):
+                    run.capture.side_effect = [blank, blank, fork, path, path, dock]
+                    return Trip.navigate(trip, place, bay)
+
+                trip.navigate = start_walk
+                with patch.dict(env, heading=lambda ref, frame: (88, .89)):
+                    self.assertFalse(run.visit_stall())
+                merchant.trade.assert_called_once_with(dry_run=False)
+                self.assertEqual(trip.travel, ["Town", area])
+                self.assertEqual([call.args[0] for call in trip.step.call_args_list],
+                                 ["w", "pan", "w", "w"])
+                self.assertTrue(.38 <= run.aim[0] <= .62 and .16 <= run.aim[1] <= .31)
+                self.assert_cast_after_walk(run, dock)
+
+    def test_ocean_forks_stop_on_missing_landmarks_wrong_turn_or_no_progress(self):
+        for area in ("Creek woods", "The marsh"):
+            for reason, count in (("junction", 1), ("turn", 2), ("path", 2), ("pier", 3),
+                                  ("edge", 4), ("no progress", 5)):
+                with self.subTest(area=area, reason=reason):
+                    run = self.session(area, area)
+                    trip = run.trip
+                    trip.step = Mock()
+                    trip.spawn_heading = Mock(return_value=(macro["OCEAN_HEADINGS"][area], .88))
+                    blank, fork, path, dock = self.fork_views(area)
+                    near = np.roll(dock, -40, axis=0)
+                    frames = [blank, fork, path, path, near, near]
+                    frames[count] = near if reason == "no progress" else blank
+                    run.capture.side_effect = frames
+                    turn = 0 if reason == "turn" else 88
+                    with patch.dict(env, rod_slot=lambda frame: True,
+                                    heading=lambda *args: (turn, .95)):
+                        self.assertIsNone(trip._ocean_route(area, "spawn"))
+                    self.assertEqual(trip.step.call_count, count)
+                    self.assertFalse(run.arrived)
+                    run.center_pointer.assert_not_called()
+
+    def test_ocean_dock_requires_deck_and_clear_water_ahead_and_on_both_sides(self):
+        for area in ("Creek woods", "The marsh"):
+            blank, fork, path, dock = self.fork_views(area)
+            edge = macro["ocean_edge"]
+            for view in (blank, fork, path, np.full_like(dock, dock[0, 0])):
+                self.assertIsNone(edge(view, area))
+            self.assertAlmostEqual(edge(dock, area), 112, delta=3)
+            for left, right in [(100, 198), (283, 380), (130, 360)]:
+                blocked = dock.copy()
+                blocked[40:145, left:right] = (47, 126, 53)
+                self.assertIsNone(edge(blocked, area))
+            if area == "The marsh":
+                self.assertIsNone(macro["water_target"](dock, ocean=True))
+                self.assertIsNotNone(macro["water_target"](dock, ocean=True, heat=True))
+
+    def test_best_spot_uses_go_buttons_and_falls_back_in_order(self):
+        best = macro["best_return"]
+        self.assertIsNone(best(None))
+        self.assertIsNone(best(dict(current=None, places={"Crystal cave": (1, 2)})))
+        self.assertIsNone(best(dict(current="Ice lake", places={})))
+        # The Beach quest card is first and Ice Lake and Crystal Cave are locked.
+        self.assertEqual(best(macro["travel_ui"](beach_travel("Town", gold_quest=True))), "The beach")
+        ranked = ["Crystal cave", "The beach", "The marsh", "Creek woods", "Town"]
+        for index, area in enumerate(ranked):
+            with self.subTest(area=area):
+                run, trip, merchant, _ = self.sale_session()
+                run.best_spot = True
+                allowed = set(ranked[index:])
+                trip.open_map = lambda: dict(current=trip.current, places={
+                    p: (1, 2) for p in allowed if p != trip.current})
+                self.assertFalse(run.visit_stall())
+                merchant.trade.assert_called_once_with(dry_run=False)
+                self.assertEqual((run.biome, run.bay), (area, False))
+                self.assertEqual(run.ocean_side, index >= 2)
+                self.assertEqual(trip.travel, [] if area == "Town" else [area])
+                trip.navigate.assert_called_once_with(area, False)
+                self.assert_cast_after_walk(run, run.capture.return_value)
+
+    def test_crystal_cave_uses_biscuit_and_returns_to_pond_on_repeated_sales(self):
+        for choice in ("Current spot", "Crystal cave", "Bay"):
+            with self.subTest(choice=choice):
+                current = "The beach" if choice == "Bay" else "Crystal cave"
+                run, trip, merchant, _ = self.sale_session(choice, current)
+                run.best_spot = True
+                for _ in range(2):
+                    run.sale_progress = 10
+                    self.assertFalse(run.visit_stall())
+                    self.assertEqual((run.biome, run.bay), ("Crystal cave", False))
+                    self.assertTrue(run.selling_enabled and run.arrived)
+                    self.assertFalse(run.ocean_side)
+                    self.assertEqual(run.sale_progress, 0)
+                self.assertEqual(trip.travel, ["Town", "Crystal cave"] * 2)
+                self.assertEqual(merchant.trade.call_count, 2)
+                run._report.assert_any_call("Looking for Biscuit · Town")
+
+    def test_best_spot_never_advances_on_failed_sale_or_unverified_landing(self):
+        for reason in ("trade", "empty", "dropped", "locked", "wrong seller area"):
+            with self.subTest(reason=reason):
+                run, trip, merchant, _ = self.sale_session("The beach", "The beach")
+                run.best_spot = True
+                if reason == "trade":
+                    merchant.trade.return_value = False
+                elif reason == "empty":
+                    merchant.batches = 0
+                elif reason == "dropped":
+                    trip.drop = "Crystal cave"
+                elif reason == "locked":
+                    trip.open_map = Mock(return_value=dict(current="The beach", places={}))
+                    trip.stable_map = Mock(return_value=None)
+                else:
+                    merchant.trade.side_effect = lambda **kw: setattr(trip, "current", "The marsh") or True
+                self.assertEqual(run.visit_stall(), reason != "empty")
+                self.assertEqual(run.biome, "The beach")
+                self.assertEqual(merchant.trade.call_count, int(reason != "locked"))
+                if reason == "empty":
+                    trip.navigate.assert_called_once_with("The beach", False)
+                else:
+                    trip.navigate.assert_not_called()
+
+    def test_seller_camera_memory_requires_verified_trade_and_fresh_sighting(self):
+        for success in (True, False):
+            with self.subTest(success=success):
+                area = "The marsh"
+                run, trip, merchant, _ = self.sale_session(area, "Town")
+                merchant.trade.return_value = success
+                view = marsh_view()
+                run.capture.return_value = view
+                trip._approach_stall = Mock(return_value=True)
+                with patch.dict(env, has_shop_prompt=lambda _: False):
+                    self.assertEqual(run.visit_stall(), not success)
+                self.assertEqual(area in run.stall_views, success)
+                if not success:
+                    continue
+                self.assertEqual(run.stall_views[area].shape, (20, 180, 6))
+                trip.step.reset_mock()
+                trip.spawn_heading = Mock(side_effect=AssertionError("Overran fresh sighting"))
+                with patch.dict(env, heading=lambda ref, frame: (25., .91),
+                                seller_sighting=lambda *a: (123, 45) if trip.step.call_count == 3 else None):
+                    self.assertEqual(Trip.locate(trip, area, seeking_seller=True, after_jump=True), "seller")
+                self.assertEqual([call.args[0] for call in trip.step.call_args_list], ["tilt", "zoom", "pan"])
+                self.assertLess(trip.step.call_args.args[1], 0)
 
     def test_creek_bridge_correction_only_at_the_entry_post(self):
         trip = self.session().trip

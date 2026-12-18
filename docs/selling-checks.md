@@ -1,24 +1,27 @@
 # Multi-area selling in Roblox
 
-Use this checklist on a server where automation is allowed. Automated tests use synthetic observations. They cannot establish where a seller stands, whether a particular prompt belongs to that seller, or whether coins reached the account.
+Use this checklist on a server where automation is allowed. Automated tests simulate input and game observations. Recorded frames also allow offline detector checks. They cannot establish where a seller stands, whether a particular prompt belongs to that seller, or whether coins reached the account.
 
 ## Before testing
 
 1. Install from the extracted feature branch. Keep Roblox visible and unobstructed on one display. On macOS, allow Accessibility and Screen Recording.
 2. Protect all valuable fish. **Select all can sell older eligible fish too.** Use a small, expendable inventory. Record the eligible count, protected count and coin balance.
-3. In **Advanced → Fishing**, check the initial off state. In **Locations**, confirm the seller shown for each area. Verify The Beach and Bay show Biscuit in Town. The switch should be unavailable for Ice Lake and Crystal Cave.
+3. In **Advanced → Fishing**, check the initial off state. In **Locations**, confirm the seller shown for each area. Verify The Beach, Bay and Crystal Cave show Biscuit in Town. The switch should be unavailable for Ice Lake.
 4. Check F8, F9 and switching focus while fishing with auto sell off. Turn it on only after stopping.
 
 ## Run a complete cycle in each area
 
+Leave **Best unlocked spot after selling** off for these checks. For the first three areas repeat with **Use the local ocean dock** on.
+
 | Selection | Expected seller | Expected shore | Live result |
 | --- | --- | --- | --- |
-| Town | Biscuit | Pond | Pending |
-| Creek Woods | Hazel | Creek | Pending |
-| The Marsh | Tansy | Marsh | Pending |
-| The Beach | Biscuit in Town | Beach | Pending |
+| Town | Biscuit | Pond or ocean dock | Pending |
+| Creek Woods | Hazel | Creek or ocean dock | Pending |
+| The Marsh | Tansy | Marsh or ocean dock | Pending |
+| The Beach | Biscuit in Town | Beach pond | Pending |
+| Crystal Cave | Biscuit in Town | Cave pool | Pending |
 | Bay | Biscuit in Town | Bay via The Beach | Pending |
-| Current spot in each supported area | Same as the matching row | Usual shore for that area | Pending |
+| Current spot in each supported area | Same as the matching row | Selected local shore | Pending |
 
 - Verify no trip occurs at nine new fish even with a full starting counter on the bag. Check crates separately. At ten, watch Travel, any detour and the return landing. Check that the visible seller is the expected NPC. Stop with **F9** if the macro approaches an unrelated prompt.
 - In Town, repeat after Travel with level and overhead cameras. From verified spawn, watch for one continuous **W** hold of about two seconds, even if Biscuit’s name appears early. Check for a smooth approach to the right once the stall is visible. Expect no backtracking or spawn check once the walk starts. Press **F9** mid-walk on one attempt, then try switching away from Roblox on another. Check that the character stops moving and that no interaction follows.
@@ -28,6 +31,15 @@ Use this checklist on a server where automation is allowed. Automated tests use 
 - Verify that a banner click opens the real shop. If the click fails, watch for **E** only while the same prompt remains. Check that **Sell** is selected before any inventory action.
 - Compare the count and price in **SELLING** with the bottom-right **Sell … fish** button at rest and on hover, then with any confirmation. Check that every eligible batch clears, protected fish remain, the actual coin increase matches the sale, and the shop closes. A visually empty tray alone cannot prove a server credit.
 - Confirm the correct shore, aim, next successful catch and a second sale after another ten fish. Check that stopping and starting after a completed sale does not repeat it.
+
+## Ocean walks and automatic returns
+
+1. Check the Town fountain, the path between hedges and the wide dock with ocean ahead and to the right. In Creek Woods check the right branch past Juniper and the short pier beyond the gate. In The Marsh check the right branch by Sedge and the long boardwalk. Repeat in different lighting, especially nighttime and a heat wave.
+2. Start at spawn, then repeat from an existing dock. Watch the rod equip if needed. Check the cast, charge meter, float landing in the intended water, bite and next catch. A camera correction or a successful walk alone does not complete this check.
+3. Enable **Best unlocked spot after selling** and **Auto sell every 10 fish**. Check the highest currently usable choice in descending order — Crystal Cave pond, Beach pond, The Marsh dock, Creek Woods dock, Town dock. Check the **Go** button, destination after arrival, updated GUI, next cast and next seller. Check a locked Cave, a missing or cooling-down button, and a failed teleport. Never click a padlock or treat Ice Lake as a ranked target.
+4. From Crystal Cave verify the round trip to Biscuit in Town. From Bay verify the separate Beach pond route when the ranking selects The Beach. With the ranking disabled, Bay should keep the original Bay route.
+5. Check an obstructed junction, stalled walk, missing pier and inaccessible water. The macro should retry within its recovery budget or stop before casting. Try **F9** and focus changes during each leg. In a second seller trip verify the saved camera view only guides alignment, and a hidden marker never causes a blind prompt click.
+6. Check the blue-green button with a small batch and a comma-separated price. If the Sold toast covers the shop prompt on close, wait for it to disappear. Confirm there is only one transaction per batch.
 
 ## Recovery and controls
 

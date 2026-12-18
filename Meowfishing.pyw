@@ -30,10 +30,25 @@ SALE_AT = 10
 SELLERS = {'Town': 'Biscuit', 'Creek woods': 'Hazel', 'The marsh': 'Tansy'}
 
 
+# Measured relative to each area's existing overhead spawn reference.
+OCEAN_HEADINGS = {'Town': 8.3, 'Creek woods': -42.7, 'The marsh': 5.}
+
+
+# Highest first. Cave and Beach use their local pond routes.
+RETURN_ORDER = ('Crystal cave', 'The beach', 'The marsh', 'Creek woods', 'Town')
+
+
 def seller_area(shore):
-    # Both coastal routes use the Beach Travel card. Keep their fishing
-    # destination separate from the trip to Biscuit.
-    return 'Town' if shore in ('The beach', 'Bay') else shore
+    # Keep a fishing destination separate from the trip to Biscuit.
+    return 'Town' if shore in ('The beach', 'Bay', 'Crystal cave') else shore
+
+
+def best_return(menu):
+    # A quest stamp or a visible card alone doesn't authorize travel.
+    if not menu or not menu.get('current'):
+        return None
+    return next((p for p in RETURN_ORDER
+                 if p == menu['current'] or p in menu['places']), None)
 
 
 def supports_selling(place):
@@ -561,8 +576,8 @@ def linked_bite(rgb, anchor=None, markers=None):
     return matches[0] if len(matches) == 1 else None
 
 
-def water_target(rgb, *, retry=False):
-    """Find an open patch of pond in an unobstructed gameplay view."""
+def water_target(rgb, *, retry=False, ocean=False, heat=False):
+    """Find an open patch of water in an unobstructed gameplay view."""
     small = Image.fromarray(rgb).resize((160, 90), Image.Resampling.BOX)
     r, g, b = np.asarray(small, dtype=np.int16).transpose(2, 0, 1)
     pond = (g > 70) & (g > r + 32) & (b > r + 23) & (b * 2 > g)
@@ -571,6 +586,9 @@ def water_target(rgb, *, retry=False):
     y, x = np.indices(r.shape)
     play_area = (x >= 18) & (x < 142) & (y >= 15) & (y < 61)
     play_area &= (y < 26) | (abs(x - 80) > 13)
+    if ocean:
+        # Rank only clear patches beyond the front of the pier.
+        play_area &= (x >= 61) & (x <= 98) & (y <= 27)
     leaderboard = player_list_box(rgb)
     if leaderboard:
         h, w = rgb.shape[:2]
@@ -581,6 +599,8 @@ def water_target(rgb, *, retry=False):
     shade = (r + g + b) / 3
     texture = abs(shade - ndimage.uniform_filter(shade, 3))
     surface = (pond | cave | deep) & (texture < 10) & play_area
+    if ocean and heat:
+        surface |= _heat_water(r, g, b) & (texture < 5) & play_area
     if retry:
         # Dark marsh water is much less saturated than the other shores.
         # Only try smooth, shaded patches after a missed cast.
@@ -595,6 +615,116 @@ def water_target(rgb, *, retry=False):
     if np.isfinite(score[row, col]):
         return (col + .5) / 160, (row + .5) / 90
     return None
+
+
+def ocean_terrain(frame):
+    """Sample in screen-height units so a different aspect ratio only crops the sides."""
+    h, w = frame.shape[:2]
+    width = round(w*270/h)
+    small = Image.fromarray(frame).resize((width,270), Image.Resampling.BOX)
+    return np.asarray(small.crop((width//2-240, 0, width//2+240, 270)), dtype=np.int16).transpose(2,0,1)
+
+
+def _heat_water(r, g, b):
+    # During the Marsh heat wave even the open sea is amber. Only used
+    # for an ocean pier, where the boardwalk must also be distinguishable.
+    return ((r > 105) & (b > 44) & (r-g > 27) & (r-g < 54) & (g-b > 28) & (g-b < 52))
+
+
+def ocean_trail(frame, place, *, junction=False, bridge=False):
+    """Distance to the right branch, or lateral offset of the trail after turning."""
+    r, g, b = ocean_terrain(frame)
+    marsh = place == 'The marsh'
+    if bridge and marsh:
+        # The heat wave tints nearby grass amber too. In normal light
+        # the wooden slats are darker and less saturated.
+        warm = _heat_water(r, g, b)[35:110, 150:330].mean() > .20
+        trail = (r > g+(47 if warm else 26)) & (g > b+16) & (r > 65)
+    else:
+        trail = (r > g+(15 if marsh else -20)) & (g > b+16) & (r > 75)
+    if junction:
+        # Look right of the player, away from the nameplate and quest HUD.
+        band = trail[:, 285:330].mean(axis=1) > .66
+        origin, tolerance = 135, 82
+    else:
+        band = trail[45:104].mean(axis=0) > .55
+        origin, tolerance = 240, 44
+    band = ndimage.binary_closing(band, np.ones(5, bool))
+    spans = np.flatnonzero(np.diff(np.r_[False, band, False])).reshape(-1, 2)
+    low, high = (49, 94) if marsh else (25, 67)
+    matches = [int((a+b)//2)-origin for a,b in spans
+               if low <= b-a <= high and abs((a+b)//2-origin) <= tolerance]
+    return matches[0] if len(matches) == 1 else None
+
+
+def ocean_edge(frame, place):
+    """Find a pier ending in open water, with water on both sides of its tip."""
+    if place == 'Town':
+        return town_dock(frame)[1]
+    r, g, b = ocean_terrain(frame)
+    water = (g > r+9) & (b > r+13) & (b*2 > g)
+    if place == 'The marsh':
+        water |= _heat_water(r, g, b)
+    deck = (r > g-18) & (g > b+16) & (r > 65) & ~water
+    # The nameplate can cover the lip when the player reaches the end.
+    # Use the silhouette for its edge and check for wood underneath it.
+    solid = water[:, 220:260].mean(axis=1) < .36
+    rows = np.flatnonzero(ndimage.uniform_filter1d(solid.astype(float), 9) > .65)
+    rows = rows[rows >= 36]
+    if not len(rows):
+        return None
+    edge = int(rows[0])-1
+    if (not 45 <= edge <= 127
+            or water[edge-30:edge-4, 148:332].mean() < .75
+            or water[edge:edge+24, 179:196].mean() < .57
+            or water[edge:edge+24, 284:301].mean() < .57
+            or deck[edge+4:edge+54, 220:260].mean() < .36):
+        return None
+    return edge
+
+
+def town_path_offset(frame):
+    """Find the orange path between two hedges beyond Town square."""
+    r, g, b = ocean_terrain(frame)
+    path = (r > g+24) & (g > b+24) & (b*4 < g*3)
+    green = (g > r-18) & (g > b+18)
+    rows = ndimage.binary_closing(path[32:115], np.ones((1, 5), bool))
+    centers = []
+    for row, hedge in zip(rows, green[32:115]):
+        spans = np.flatnonzero(np.diff(np.r_[False, row, False])).reshape(-1, 2)
+        for a, b in spans:
+            if (21 <= b-a <= 42 and abs((a+b)//2-240) <= 100
+                    and hedge[a-14:a].sum() >= 8 and hedge[b:b+14].sum() >= 8):
+                centers.append((a+b)//2)
+    if len(centers) < 12:
+        return None
+    center = int(np.median(centers))
+    if np.mean(np.abs(np.array(centers)-center) <= 7) < .8:
+        return None
+    return center - 240
+
+
+def town_dock(frame):
+    """Locate the near edge over grass and the outer edge over water independently."""
+    r, g, b = ocean_terrain(frame)
+    wood = (r > g+25) & (g > b+25) & (r > 125) & (b*4 < g*3)
+    water = (g > r+9) & (b > r+13) & (b*2 > g)
+    # A broad deck across the left of the screen ends at a corner
+    # on the right, with open ocean in front and beside it.
+    green = (g > r-18) & (g > b+18)
+    wide = wood[:220,60:284].mean(axis=1) > .65
+    rows = np.flatnonzero(ndimage.uniform_filter1d(wide.astype(float), 14) > .65)
+    if not len(rows):
+        return None, None
+    entry, edge = int(rows[-1])+2, int(rows[0])-2
+    if not 30 <= entry <= 182 or green[entry+6:entry+36, 74:210].mean() < .48:
+        entry = None
+    if (not 27 <= edge <= 127
+            or water[max(0,edge-38):edge-4, 61:284].mean() < .46
+            or water[edge:edge+42, 340:398].mean() < .45
+            or wood[edge+5:edge+65, 52:284].mean() < .62):
+        edge = None
+    return entry, edge
 
 
 def fishing_view(image):
@@ -1033,6 +1163,9 @@ class FishingRun:
         self.auto_aim = False
         self.open_crates = True
         self.biome, self.bay = 'Current spot', False
+        self.ocean_side = self.best_spot = False
+        self.pan_rate = 1.615
+        self.stall_views = {}
         self.return_to_spot = True
         self.fullscreen = True
         self.arrived = False
@@ -1343,6 +1476,7 @@ class FishingRun:
         before = bag_count(self.capture()) if trip.active() else None
         found = trip.find_stall()
         place = self.biome
+        ranked = False
         if found:
             self.sale_recording.in_shop = True
             merchant = Merchant(trip)
@@ -1361,8 +1495,12 @@ class FishingRun:
                             self.report('Stopped · Bag count did not decrease after sale')
                             return True
                 self.sale_outcome = 'Sale complete'
+                ranked = self.best_spot
             else:
                 self.sale_outcome = 'No eligible fish'
+            if getattr(trip, 'stall_view', None) is not None:
+                area, view = trip.stall_view
+                self.stall_views[area] = view
         elif trip.search_exhausted:
             self.sale_outcome = 'Stall not found'
         else:
@@ -1373,9 +1511,11 @@ class FishingRun:
         # into an unrelated recovery trip. Only a clean miss can retry later.
         self.sale_recording.in_shop = False
         self.sale_progress = 0
-        self.report(self.sale_outcome + ' · Returning to ' + place)
-        if not trip.active() or not trip.spawn(place):
-            self.report('Stopped · Could not verify return to ' + place + ' spawn')
+        self.report(self.sale_outcome + (' · Checking unlocked spots' if ranked
+                                        else ' · Returning to ' + place))
+        if not trip.active() or not trip.spawn(place, ranked=ranked):
+            self.report('Stopped · Could not verify best spot landing' if ranked else
+                        'Stopped · Could not verify return to ' + place + ' spawn')
             return True
         self.arrived = False
         self.travel_started = True
@@ -3498,6 +3638,11 @@ class Merchant:
                 self._click(panel, 'x')
             if self.trip.wait(closed, 1.5):
                 return True
+        # The Sold toast can cover Shop / Sell for several seconds. Give
+        # it time to fade, without sending another click or accepting the
+        # hotbar alone as proof that the shop closed.
+        if self.batches and self.trip.active():
+            return bool(self.trip.wait(closed, 3))
         return False
 
     def _batches(self, dry_run):
@@ -3864,10 +4009,14 @@ class Trip:
             # A portal or tree may push the camera against the avatar until
             # the view is overhead. Restore its distance after changing pitch.
             self.step('zoom', -12, False)
-        rate, previous, scans = 1.615, None, 0
+        rate, previous, scans = self.run.pan_rate, None, 0
         best_turn, stalled = 181, 0
         town_search = seeking_seller and place == 'Town'
         checked_town_view = after_jump
+        # A verified approach in this run can supply one camera correction
+        # on a later landing. Never reuse a marker or a movement command.
+        remembered = (self.run.stall_views.get(place)
+                      if seeking_seller and after_jump and not town_search else None)
         for _ in range(10):
             if not self.active():
                 return None
@@ -3880,6 +4029,13 @@ class Trip:
                     return 'seller'
             if rod_slot(frame) is None:
                 return None
+            if remembered is not None:
+                turn, confidence = heading(remembered, frame)
+                remembered = None
+                if confidence >= .75 and 6 < abs(turn) <= 90:
+                    self.run.report('Checking the last approach to ' + SELLERS[place])
+                    self.step('pan', max(-32, min(32, round(-turn/rate))), False)
+                    continue
             angle, score = self.spawn_heading(place, frame)
             # Downsampling the Town pavement at different resolutions can
             # change the landmark score. Accept a second reading only at
@@ -3966,6 +4122,8 @@ class Trip:
                 delta = ((angle-old+180)%360-180) / count
                 if abs(count) >= 8 and .5 < delta < 5:
                     rate = delta
+                    if score >= .70 and .75 <= delta <= 3:
+                        self.run.pan_rate = delta
             self.pan_rate = rate
             if abs(angle) <= (6 if kind == 'bank' else 1.65) and score >= .60:
                 return kind
@@ -3976,17 +4134,30 @@ class Trip:
             self.step('pan', count, False)
         return None
 
-    def spawn(self, place):
+    def spawn(self, place, *, ranked=False):
         """Verify a fresh landing, or the local spawn if no detour is open."""
         menu = self.open_map()
         if not menu or not menu['current'] or not self.active():
             return False
+        if ranked:
+            if menu['current'] != seller_area(place):
+                return False
+            place = best_return(menu)
+            if not place:
+                return False
+            shore = 'ocean dock' if place in OCEAN_HEADINGS else 'pond'
+            self.run.report('Best unlocked spot · ' + place.title() + ' ' + shore)
         if menu['current'] == place and not menu['places']:
             if not self.back_to_game():
                 return False
         elif not self.jump(place, menu):
             return False
-        return self.active() and self.locate(place) == 'spawn'
+        if not self.active() or self.locate(place) != 'spawn' or not self.active():
+            return False
+        if ranked:
+            self.run.biome, self.run.bay = place, False
+            self.run.ocean_side = place in OCEAN_HEADINGS
+        return True
 
     def adjust_walk(self, landmark, frame):
         """Trim drift between legs, using a measured displacement only."""
@@ -4048,10 +4219,155 @@ class Trip:
         self.run.report('Checking the shoreline · Position uncertain')
         return False
 
+    def _shore_view(self):
+        if self.active():
+            frame = self.run.capture()
+            if self.active() and rod_slot(frame) is not None:
+                return frame
+        return None
+
+    def _shore_step(self, key, duration):
+        if self.active():
+            self.step(key, duration, False)
+        return self._shore_view()
+
+    def _line_up(self, frame, measure, *, along=False):
+        """Correct measured drift and require a new reading before moving on."""
+        for _ in range(3):
+            offset = measure(frame) if frame is not None else None
+            if offset is None:
+                return None
+            if abs(offset) <= 9:
+                return frame
+            if along:
+                key = 'w' if offset < 0 else 's'
+            else:
+                key = 'd' if offset > 0 else 'a'
+            frame = self._shore_step(key, abs(offset)/76)
+        return None
+
+    def _town_path(self):
+        self.run.report('Town · Crossing the square to the hedges')
+        frame = self._line_up(self._shore_step('w', 3.15), town_path_offset)
+        if frame is None:
+            return None
+        self.run.report('Town · Following the path to the ocean dock')
+        frame = self._shore_step('w', 2.2)
+        if frame is None:
+            return None
+        entry, edge = town_dock(frame)
+        if entry is None and edge is None:
+            # A slower walk may still be between the hedges.
+            offset = town_path_offset(frame)
+            if offset is None or abs(offset) > 10:
+                return None
+            frame = self._shore_step('w', .5)
+            if frame is None:
+                return None
+            entry, edge = town_dock(frame)
+        if edge is not None:
+            return frame
+        if entry is None:
+            return None
+        # Approach partway across the deck before measuring its outer edge.
+        return self._shore_step('w', min(2., (200-entry)/76))
+
+    def _fork_path(self, place):
+        """Follow the main road, turn right at the branch, then check the pier."""
+        marsh = place == 'The marsh'
+        self.run.report(place.title() + ' · Looking for the right turn')
+        frame = self._shore_step('w', 3.55 if marsh else 5.25)
+        frame = self._line_up(frame, lambda f: ocean_trail(f, place, junction=True), along=True)
+        if frame is None:
+            return None
+
+        self.run.report(place.title() + ' · Lining up with the dock path')
+        before = compass_signature(frame)
+        # Creek's branch bends slightly away from a square turn.
+        desired = 90 if marsh else 86
+        remaining = desired
+        for _ in range(3):
+            count = round(remaining / self.pan_rate)
+            frame = self._shore_step('pan', max(-60, min(60, count)))
+            if frame is None:
+                return None
+            turn, score = heading(before, frame)
+            if score < .60 or not 20 <= turn <= 150:
+                return None
+            remaining = desired - turn
+            if abs(remaining) <= 5:
+                break
+        else:
+            return None
+        frame = self._line_up(frame, lambda f: ocean_trail(f, place))
+        if frame is None:
+            return None
+
+        self.run.report(place.title() + ' · Checking the approach to the pier')
+        frame = self._shore_step('w', 2.45 if marsh else 2.2)
+        frame = self._line_up(frame, lambda f: ocean_trail(f, place, bridge=True))
+        if frame is None:
+            return None
+        return self._shore_step('w', 1.42 if marsh else 1.22)
+
+    def _ocean_route(self, place, here):
+        frame = self._shore_view()
+        if here == 'spawn':
+            self.run.report(place.title() + ' · Lining up with the ocean path')
+            # Align to the heading measured at the start of each overhead walk.
+            self.pan_rate = getattr(self, 'pan_rate', self.run.pan_rate)
+            for _ in range(4):
+                if frame is None:
+                    return None
+                angle, score = self.spawn_heading(place, frame)
+                if score < .60 or abs(angle) > 65:
+                    return None
+                error = OCEAN_HEADINGS[place] - angle
+                if abs(error) <= 1.8:
+                    break
+                count = max(-32, min(32, round(error / self.pan_rate)))
+                frame = self._shore_step('pan', count)
+            else:
+                return None
+            frame = self._town_path() if place == 'Town' else self._fork_path(place)
+        elif here != 'bank':
+            return None
+
+        previous = 0
+        for _ in range(3):
+            if frame is None:
+                return None
+            edge = ocean_edge(frame, place)
+            if edge is None or edge <= previous:
+                return None
+            if edge >= 103:
+                target = water_target(frame, ocean=True, heat=place == 'The marsh')
+                if (target and .38 <= target[0] <= .62 and .16 <= target[1] <= .31
+                        and self.active()):
+                    self.run.center_pointer()
+                    self.run.report(place.title() + ' · Ocean dock verified · Ready to cast')
+                    return target
+                return None
+            previous = edge
+            frame = self._shore_step('w', (111-edge)/76)
+        return None
+
     def navigate(self, place, bay):
-        bay = bool(bay and place == 'The beach')
-        steps, label, aim = ROUTES[(place, bay)]
         run = self.run
+        ocean = place in OCEAN_HEADINGS and run.ocean_side
+        bay = bool(bay and place == 'The beach')
+        if not ocean:
+            steps, label, aim = ROUTES[(place, bay)]
+
+        def locate_shore():
+            if not ocean:
+                return self.locate(place, label)
+            if self.active():
+                frame = run.capture()
+                if rod_slot(frame) is not None and ocean_edge(frame, place) is not None:
+                    return 'bank'
+            return self.locate(place)
+
         here = None
         if not run.travel_started:
             menu = self.open_map()
@@ -4061,7 +4377,7 @@ class Trip:
             if menu['current'] == place:
                 if not self.back_to_game():
                     return None
-                here = self.locate(place,label)
+                here = locate_shore()
                 if not here and getattr(self,'verified_landmark',False):
                     run.travel_started = True
                     return None
@@ -4073,9 +4389,11 @@ class Trip:
         elif not self.back_to_game():
             return None
         if not here:
-            here = self.locate(place,label)
+            here = locate_shore()
         if not here:
             return None
+        if ocean:
+            return self._ocean_route(place, here)
         if here not in ('bank','ready'):
             start = run.route_phase[1] if here == 'checkpoint' else 0
             if not self.follow_path(place,bay,steps,label,start):
@@ -4220,7 +4538,7 @@ class Trip:
     def find_stall(self):
         """Resolve the area before trusting even an already visible prompt."""
         self.search_exhausted = False
-        self.seller_failure = None
+        self.seller_failure = self.stall_view = None
 
         def fail(message):
             self.seller_failure = message
@@ -4268,11 +4586,13 @@ class Trip:
         def look(frame):
             return seller_sighting(place, frame)
 
-        def approach(sighting):
+        def approach(sighting, landing=None):
             if not self.active():
                 return False
             if sighting != 'prompt' and not self._approach_stall(place, sighting):
                 return False
+            if landing is not None:
+                self.stall_view = (place, compass_signature(landing))
             self.run.report('Found ' + seller + ' · Shop / Sell prompt verified')
             return True
 
@@ -4291,15 +4611,18 @@ class Trip:
             if (landed or not menu['places'] or not self.active()
                     or rod_slot(self.run.capture()) is None or not self.jump(place)):
                 return fail('Seller route paused · Could not verify ' + place + ' spawn')
+            landed = True
             here = self.locate(place, seeking_seller=True, after_jump=True)
         if not self.active():
             return False
         frame = self.run.capture()
         sighting = look(frame)
+        landing = (frame if landed and place != 'Town' and sighting and sighting != 'prompt'
+                   else None)
         if here == 'seller' and not sighting:
             sighting = self.wait(look, .8)
         if sighting == 'prompt' or (sighting and not (place == 'Town' and here == 'spawn')):
-            return approach(sighting)
+            return approach(sighting, landing)
         if here != 'spawn':
             return fail('Seller route paused · Could not verify ' + place + ' spawn')
         if rod_slot(frame) is None:
@@ -4703,8 +5026,8 @@ class Panel:
 
     def _sale_area(self):
         area = self.app.get('biome')
-        if area == 'Current spot' and self.app.running:
-            return self.app.run.biome
+        if self.app.running and (area == 'Current spot' or self.app.run.best_spot):
+            return 'Bay' if self.app.run.bay else self.app.run.biome
         return area
 
     def _toggle(self, name):
@@ -4723,11 +5046,12 @@ class Panel:
         if self.root is None:
             return
         a = self.app
-        names = ('advanced','open_crates','auto_sell','biome')
+        names = ('advanced','open_crates','auto_sell','biome','ocean_side','best_spot')
         log = (len(a.activity), a.activity[-1] if a.activity else None) if self.tab == 'Activity' else None
         stamp = (self.tab, self.hover, self.pressed, self.focus, self.scroll, a.running,
                  a.paused, a.status.get(), a.caught, a.elapsed, a.christmas.is_set(),
                  tuple(a.get(key) for key in names), self._sale_area(), a.sale_progress,
+                 a.run.ocean_side if a.running else None,
                  log, a.update_state)
         if self._stamp == stamp:
             return
@@ -4993,10 +5317,13 @@ class Panel:
             first, second = _two_lines(state,14,available)
             self._text(250,16,first,14)
             self._text(250,34,second,14)
-        biome = a.get('biome') if a.get('advanced') else 'Current spot'
+        biome = self._sale_area() if a.get('advanced') else 'Current spot'
+        ocean = a.run.ocean_side if a.running else a.get('ocean_side')
         spot = POOLS.get(biome,biome)
         if biome == 'Bay':
             spot = 'Bay · via The beach'
+        elif biome in OCEAN_HEADINGS and ocean:
+            spot = biome.title() + ' · Ocean dock'
         elif biome in ('Town', 'Crystal cave'):
             spot = f'{biome} · {spot}'
         self._icon('Locations',257,52,14,MUTED)
@@ -5033,7 +5360,10 @@ class Panel:
         self._text(LEFT+51,y-(10 if note else 0),label,15,WHITE if available else MUTED)
         if note:
             self._text(LEFT+51,y+11,note,12.5,MUTED,'regular')
-        self._switch(y,bool(self.app.get(name)) and available,name,enabled)
+        value = self.app.get(name)
+        if name == 'ocean_side' and self.app.running and self.app.run.best_spot:
+            value = self.app.run.ocean_side
+        self._switch(y,bool(value) and available,name,enabled)
 
     def _fishing(self):
         a = self.app
@@ -5057,7 +5387,7 @@ class Panel:
         available = supports_selling(area)
         destination = seller_area(area)
         if area == 'Current spot':
-            note = 'Uses Travel. Beach and Bay trips sell in Town.'
+            note = 'Beach, Bay and Crystal Cave sell in Town.'
         elif available:
             seller = SELLERS[destination]
             note = f'{area.title()} · {seller}'
@@ -5091,7 +5421,7 @@ class Panel:
     def _locations(self):
         running = self.app.running
         self._heading('Stop to change locations' if running else 'Choose where to fish', running)
-        biome = self.app.get('biome')
+        biome = self._sale_area()
         icons = ('target',) + BIOMES[1:]
         for i, name in enumerate(BIOMES):
             x, y = LEFT + (i//4)*272, 152 + (i%4)*48
@@ -5107,7 +5437,7 @@ class Panel:
             self._text(x+44,y,label,14.5,WHITE if selected else SOFT)
             if name in SELLERS:
                 self._text(right-43,y,SELLERS[name],13,PINK if selected else MUTED,'regular','r')
-            elif name == 'The beach':
+            elif name in ('The beach', 'Crystal cave'):
                 self._text(right-43,y,'Sell in Town',13,PINK if selected else MUTED,'regular','r')
             if name == 'Bay':
                 self._text(x+82,y,'via The Beach',12.5,MUTED)
@@ -5119,15 +5449,26 @@ class Panel:
         seller = SELLERS.get(destination)
         if seller:
             info = f'Auto sell · {seller} in {destination.title()}'
-            if destination != biome:
+            if destination != biome and not self.app.get('best_spot'):
                 info += ' · Return to ' + biome.title()
         elif biome == 'Current spot':
             info = 'Auto sell checks the current area in Travel.'
         else:
             info = 'Auto sell is unavailable at this location.'
-        self._text(LEFT+19,358,info,15,PINK,'bold')
-        self._text(LEFT+19,389,'Using a 16:9 view. Failed shore routes retry up to twice.',14,SOFT)
-        self._text(LEFT+19,418,'Current spot uses the area’s usual shore after a reset or sale.',14,MUTED)
+        self._text(LEFT+19,349,info,15,PINK,'bold')
+        if supports_selling(biome):
+            self._row(388, 'best_spot', 'Best unlocked spot after selling', 'Locations', not running,
+                      'Crystal Cave → Beach → Marsh → Creek Woods → Town')
+        else:
+            self._text(LEFT+19,389,'Using a 16:9 view. Failed shore routes retry up to twice.',14,SOFT)
+        if biome in (*OCEAN_HEADINGS, 'Current spot'):
+            label = 'Use the local ocean dock'
+            if biome == 'Current spot':
+                label += ' on a reset or local return'
+            self._row(431, 'ocean_side', label, 'Bay', not running)
+        elif supports_selling(biome):
+            self._text(LEFT+19,433,'Cave and Beach use ponds. The other areas use ocean docks.'
+                       if self.app.get('best_spot') else 'Return to the selected shore and cast again.',14,MUTED)
 
     def _replays(self):
         import os
@@ -5214,7 +5555,8 @@ class App:
         self.stop = threading.Event()
         self.quit_hotkeys = threading.Event()
         self.status = tk.StringVar(root, value='Ready')
-        self.options = dict(advanced=False, open_crates=True, auto_sell=False, biome='Current spot')
+        self.options = dict(advanced=False, open_crates=True, auto_sell=False,
+                            biome='Current spot', ocean_side=False, best_spot=False)
         self.paused = False
         self.caught = 0
         self.elapsed = '00:00:00'
@@ -5397,6 +5739,8 @@ class App:
         run.fullscreen = run.approach = run.auto_aim = advanced
         if advanced:
             run.auto_sell = self.get('auto_sell')
+            run.ocean_side = self.get('ocean_side') and self.get('biome') in (*OCEAN_HEADINGS, 'Current spot')
+            run.best_spot = self.get('best_spot') and run.auto_sell and supports_selling(self.get('biome'))
             run.open_crates = self.get('open_crates')
             run.biome, run.bay = destination(self.get('biome'))
             run.sale_progress = self.sale_progress
