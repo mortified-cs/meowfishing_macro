@@ -358,6 +358,24 @@ class RouteTests(unittest.TestCase):
         both[:, :960] = town_view(offset=(-318, -180))[:, :960]
         self.assertIsNone(detect("Town", both))
 
+    def test_small_town_name_with_dim_strokes_or_light_fringe(self):
+        for label in ("Biscuit", "Sell batch"):
+            for effect in ("dim", "fringe"):
+                with self.subTest(label=label, effect=effect):
+                    view = Image.fromarray(town_view(name=label)).resize((1365, 768))
+                    frame = np.array(view)
+                    patch = frame[245:267, 882:936]
+                    ink = patch.min(axis=2) > 158
+                    if effect == "dim":
+                        # Thin strokes blend with the dark backing.
+                        patch[ink & (np.arange(ink.shape[1]) < 18)] = (175, 164, 151)
+                    else:
+                        # Antialiasing leaves a dim edge next to a clear core.
+                        edge = np.roll(ink, 1, axis=1) | np.roll(ink, -1, axis=1)
+                        patch[edge & ~ink] = (175, 164, 151)
+                    point = macro["stall_walk_target"]("Town", frame)
+                    self.assertEqual(bool(point), label == "Biscuit")
+
     def test_town_pin_touching_bottom_has_no_visible_nameplate(self):
         frame = np.full((480, 853, 3), (127, 133, 85), np.uint8)
         y, x = np.ogrid[:480, :853]

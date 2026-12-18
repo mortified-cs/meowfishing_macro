@@ -2432,7 +2432,8 @@ def _biscuit_name(rgb, x, y, size):
     dark = patch.max(axis=2) < 108
     # The dark plate can merge with the stall or the coin outline. Group
     # adjacent letters instead, then check the backing and the actual word.
-    ink = patch.min(axis=2) > 158
+    brightness = patch.min(axis=2)
+    ink = brightness > 148
     words = ndimage.binary_closing(ink, np.ones((1, max(3, round(.006*h))), bool))
     for rows, cols in ndimage.find_objects(ndimage.label(words)[0]):
         height, width = rows.stop-rows.start, cols.stop-cols.start
@@ -2444,7 +2445,12 @@ def _biscuit_name(rgb, x, y, size):
             continue
         pad = max(1, height//3)
         plate = dark[max(0, rows.start-pad):rows.stop+pad, max(0, cols.start-pad):cols.stop+pad]
-        if plate.mean() >= .55 and _stall_word(ink[rows, cols], 'Biscuit'):
+        if plate.mean() < .55:
+            continue
+        # At small sizes a single antialiased edge can change a glyph.
+        # Check both the full strokes and their brighter cores in place.
+        if (_stall_word(ink[rows, cols], 'Biscuit')
+                or (height < 14 and _stall_word(brightness[rows, cols] > 158, 'Biscuit'))):
             return cx, cy
     return None
 
