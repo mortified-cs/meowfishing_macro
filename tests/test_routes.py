@@ -1324,6 +1324,31 @@ class RouteTests(unittest.TestCase):
                     self.assertFalse(run.arrived)
                     run.center_pointer.assert_not_called()
 
+    def test_ocean_aligns_to_the_walk_without_turning_back_to_pond(self):
+        for area, desired in macro["OCEAN_HEADINGS"].items():
+            with self.subTest(area=area), patch.dict(env, rod_slot=lambda _: True):
+                run = self.session(area, area)
+                trip = run.trip
+                trip.step = Mock()
+                trip.spawn_heading = Mock(return_value=(desired, .92))
+                self.assertEqual(trip.locate(area, ocean=True), "spawn")
+                trip.step.assert_not_called()
+                trip.spawn_heading.side_effect = [(0, .94), (0, .93), (desired, .89)]
+                self.assertEqual(trip.locate(area, ocean=True), "spawn")
+                pans = [c.args[1] for c in trip.step.call_args_list if c.args[0] == "pan"]
+                self.assertEqual(pans, [round(desired / 1.615)])
+                self.assertTrue(trip.verified_landmark)
+
+    def test_ocean_alignment_stops_on_stale_or_worsening_drift(self):
+        for next_offset in (30, -35):
+            run = self.session()
+            trip = run.trip
+            trip.step = Mock()
+            with patch.dict(env, rod_slot=lambda _: True):
+                measure = Mock(side_effect=[30, next_offset])
+                self.assertIsNone(trip._line_up(run.capture(), measure))
+            trip.step.assert_called_once_with("d", 30/76, False)
+
     def test_ocean_dock_requires_deck_and_clear_water_ahead_and_on_both_sides(self):
         for area in ("Creek woods", "The marsh"):
             blank, fork, path, dock = self.fork_views(area)

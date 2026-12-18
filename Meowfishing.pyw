@@ -3982,11 +3982,20 @@ class Trip:
                 return other, quality
         return angle, score
 
-    def locate(self, place, label=None, *, seeking_seller=False, after_jump=False):
+    def locate(self, place, label=None, *, seeking_seller=False, after_jump=False, ocean=False):
         """Identify a spawn or the chosen bank, correcting camera yaw in place."""
         data = shore_data()
         self.run.report('Checking landmarks · ' + place)
         self.verified_landmark = False
+        if ocean and self.active():
+            # A return trip may have just aligned this landing. Recheck it
+            # before repeating the zoom and tilt sequence.
+            frame = self._shore_view()
+            if frame is not None:
+                angle, score = self.spawn_heading(place, frame)
+                if score >= .60 and abs(angle-OCEAN_HEADINGS[place]) <= 1.65:
+                    self.verified_landmark = True
+                    return 'spawn'
         if label and self.active():
             # Check the actual casting view before changing pitch or zoom.
             frame = self.run.capture()
@@ -4037,6 +4046,10 @@ class Trip:
                     self.step('pan', max(-32, min(32, round(-turn/rate))), False)
                     continue
             angle, score = self.spawn_heading(place, frame)
+            if ocean:
+                # Turn straight toward the first leg instead of rotating
+                # to the local pond heading and undoing that turn.
+                angle = (angle - OCEAN_HEADINGS[place] + 180) % 360 - 180
             # Downsampling the Town pavement at different resolutions can
             # change the landmark score. Accept a second reading only at
             # the usual confidence and with the same camera direction.
@@ -4152,7 +4165,11 @@ class Trip:
                 return False
         elif not self.jump(place, menu):
             return False
-        if not self.active() or self.locate(place) != 'spawn' or not self.active():
+        if not self.active():
+            return False
+        ocean = place in OCEAN_HEADINGS and (ranked or self.run.ocean_side)
+        here = self.locate(place, ocean=True) if ocean else self.locate(place)
+        if here != 'spawn' or not self.active():
             return False
         if ranked:
             self.run.biome, self.run.bay = place, False
@@ -4233,12 +4250,16 @@ class Trip:
 
     def _line_up(self, frame, measure, *, along=False):
         """Correct measured drift and require a new reading before moving on."""
-        for _ in range(3):
+        previous = None
+        for attempt in range(3):
             offset = measure(frame) if frame is not None else None
             if offset is None:
                 return None
             if abs(offset) <= 9:
                 return frame
+            if attempt == 2 or (previous is not None and abs(offset) >= previous):
+                return None
+            previous = abs(offset)
             if along:
                 key = 'w' if offset < 0 else 's'
             else:
@@ -4334,7 +4355,7 @@ class Trip:
             return None
 
         previous = 0
-        for _ in range(3):
+        for attempt in range(3):
             if frame is None:
                 return None
             edge = ocean_edge(frame, place)
@@ -4347,6 +4368,8 @@ class Trip:
                     self.run.center_pointer()
                     self.run.report(place.title() + ' · Ocean dock verified · Ready to cast')
                     return target
+                return None
+            if attempt == 2:
                 return None
             previous = edge
             frame = self._shore_step('w', (111-edge)/76)
@@ -4366,7 +4389,7 @@ class Trip:
                 frame = run.capture()
                 if rod_slot(frame) is not None and ocean_edge(frame, place) is not None:
                     return 'bank'
-            return self.locate(place)
+            return self.locate(place, ocean=True)
 
         here = None
         if not run.travel_started:
@@ -4393,7 +4416,10 @@ class Trip:
         if not here:
             return None
         if ocean:
-            return self._ocean_route(place, here)
+            target = self._ocean_route(place, here)
+            if target is None and self.active():
+                run.report(place.title() + ' · Could not verify the ocean route')
+            return target
         if here not in ('bank','ready'):
             start = run.route_phase[1] if here == 'checkpoint' else 0
             if not self.follow_path(place,bay,steps,label,start):
