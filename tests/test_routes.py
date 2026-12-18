@@ -84,6 +84,26 @@ def marsh_view(*, height=494, offset=(360, -140), tilt=.1, sign=True, roof=True,
     return rgb
 
 
+def town_view(*, name="Biscuit", sign=True, offset=(318, -180)):
+    """The distant pin and dark nameplate, with the roof hidden by perspective."""
+    rgb = np.full((1080, 1920, 3), (162, 119, 72), np.uint8)
+    x, y = 960 + offset[0], 540 + offset[1]
+    if sign:
+        yy, xx = np.ogrid[-32:32, -32:32]
+        dist = xx**2 + yy**2
+        badge = rgb[y-99:y-35, x-25:x+39]
+        for radius, color in [(32, (42, 34, 48)), (28, (250, 244, 226)),
+                              (17, (42, 34, 48)), (13, (255, 201, 105))]:
+            badge[dist < radius**2] = color
+    rgb[y-15:y+15, x-39:x+39] = (53, 44, 51)
+    if name:
+        data = np.frombuffer(bytes.fromhex(macro["_STALL_WORDS"][name]), np.uint8)
+        mask = np.unpackbits(data).reshape(8, 24)
+        text = Image.fromarray(mask).resize((56, 17), Image.Resampling.NEAREST)
+        rgb[y-8:y+9, x-28:x+28][np.asarray(text) > 0] = (252, 243, 223)
+    return rgb
+
+
 class MapTrip(Trip):
     """A Go click may succeed even if the game stays in the original area."""
 
@@ -288,6 +308,85 @@ class RouteTests(unittest.TestCase):
         ambiguous = marsh_view()
         ambiguous[:, :464] = marsh_view(offset=(-360, -100))[:, :464]
         self.assertIsNone(detect("The marsh", ambiguous))
+
+    def test_town_distant_pin_requires_biscuit_name_and_coin(self):
+        detect = macro["stall_walk_target"]
+        frame = town_view()
+        self.assertEqual(detect("Town", frame), (1278, 360))
+        self.assertFalse(macro["has_shop_prompt"](frame))
+        self.assertIsNone(detect("The marsh", frame))
+        self.assertIsNone(detect("Town", town_view(sign=False)))
+        self.assertIsNone(detect("Town", town_view(name=None)))
+        self.assertIsNone(detect("Town", town_view(name="Sell batch")))
+        self.assertIsNone(detect("Town", town_view(offset=(318, 60))))
+        both = frame.copy()
+        both[:, :960] = town_view(offset=(-318, -180))[:, :960]
+        self.assertIsNone(detect("Town", both))
+
+    def test_biscuit_in_view_interrupts_tilt_before_overhead_search(self):
+        run = self.session("Town", "Town")
+        trip = run.trip
+        trip.step = Mock()
+        trip.click_point = Mock()
+        trip.wait = lambda detector, timeout: detector(run.capture())
+        blank, visible = run.capture.return_value, town_view()
+        run.capture.side_effect = lambda: blank if trip.step.call_count < 3 else visible
+        trip.spawn_heading = Mock(side_effect=AssertionError("Turned past Biscuit"))
+        with patch.dict(env, rod_slot=lambda _: True, has_shop_prompt=lambda _: trip.step.call_count == 4):
+            self.assertTrue(trip.find_stall())
+        self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["zoom", "tilt", "zoom", "wd"])
+        trip.click_point.assert_not_called()
+
+    def test_overhead_town_looks_for_biscuit_before_probing(self):
+        for when in ("found", "hidden", "stopped", "lost"):
+            with self.subTest(when=when):
+                run = self.session("Town", "Town")
+                trip = run.trip
+                trip.open_map = Mock(return_value=dict(current="Town", places={}))
+                trip.spawn_heading = Mock(side_effect=[(0, .61)] + [(95, .3)] * 6)
+                trip.wait = lambda detector, timeout: detector(run.capture())
+                blank, visible = run.capture.return_value, town_view()
+                run.capture.return_value = blank
+
+                def step(key, duration, record):
+                    if key == "tilt" and duration < 0:
+                        if when == "stopped":
+                            run.stop.set()
+                        if when in ("found", "lost"):
+                            run.capture.return_value = visible
+                    if key == "wd":
+                        run.capture.return_value = blank
+
+                trip.step = Mock(side_effect=step)
+                trip.click_point = Mock()
+                with patch.dict(env, rod_slot=lambda _: True,
+                                has_shop_prompt=lambda _: when == "found" and trip.step.call_count == 5):
+                    self.assertEqual(trip.find_stall(), when == "found")
+                actions = [c.args[:2] for c in trip.step.call_args_list]
+                self.assertEqual(actions[3], ("tilt", -18))
+                walks = [key for key, _ in actions if key not in ("tilt", "zoom", "pan")]
+                self.assertEqual(walks, ["wd"] if when in ("found", "lost") else [])
+                if when == "hidden":
+                    self.assertIn(("tilt", 36), actions)
+                    self.assertGreater(trip.spawn_heading.call_count, 1)
+                if when == "stopped":
+                    self.assertEqual(len(actions), 4)
+                trip.click_point.assert_not_called()
+
+    def test_town_waits_for_a_fresh_name_after_a_player_passes(self):
+        run = self.session("Town", "Town")
+        trip = run.trip
+        trip.step = Mock()
+        trip.click_point = Mock()
+        first = town_view()
+        hidden = town_view(name=None)
+        closer = town_view(offset=(220, -132))
+        run.capture.side_effect = [first, first, hidden, hidden, closer, closer]
+        trip.wait = lambda detector, timeout: detector(run.capture())
+        with patch.dict(env, rod_slot=lambda _: True, has_shop_prompt=lambda _: trip.step.call_count == 2):
+            self.assertTrue(trip.find_stall())
+        self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["wd", "wd"])
+        trip.click_point.assert_not_called()
 
     def test_visible_stall_guides_walk_until_prompt_then_returns_to_shore(self):
         for area, seller in (("The marsh", "Tansy"), ("Town", "Biscuit"), ("Creek woods", "Hazel")):

@@ -20,6 +20,85 @@ Merchant = macro["Merchant"]
 env = Merchant.__init__.__globals__
 
 
+def hazel_stall(*, count="13", price="764", header_count="13", header_price="764",
+                hover=False, cursor=False, coin=True, loaded=True, enabled=True, dialog=False):
+    """Synthetic Sell tab with a separate small tray header and large offer."""
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    panel = frame[144:930, 158:1762]
+    panel[:] = (243, 230, 200)
+    plum = (42, 34, 48)
+
+    def word(label, x, y, width, height, color=plum):
+        data = np.frombuffer(bytes.fromhex(macro["_STALL_WORDS"][label]), np.uint8)
+        mask = np.unpackbits(data).reshape(8, 24)
+        stamp(mask, x, y, width, height, color)
+
+    def stamp(mask, x, y, width, height, color):
+        scaled = Image.fromarray(mask).resize((width, height), Image.Resampling.NEAREST)
+        panel[y:y+height, x:x+width][np.asarray(scaled) > 0] = color
+
+    def number(value, x, y, height, color=plum):
+        for digit in value:
+            width = round(height * (.42 if digit == "1" else .58))
+            glyph = macro["_BAG_DIGITS"][int(digit)].reshape(16, 10)
+            stamp(glyph, x, y, width, height, color)
+            x += width + round(height * .12)
+        return x
+
+    if dialog:
+        frame[:] = 0
+        panel = frame[431:821, 570:1350]
+        panel[:] = (250, 241, 219)
+        panel[278:342, 460:671] = (176, 218, 204)
+        word("Cancel", 135, 296, 94, 31)
+        word("Sell batch", 490, 296, 62, 31)
+        word("Sell batch", 191, 91, 62, 32)
+        x = number(count, 266, 91, 32)
+        word("fish", x+10, 91, 59, 32)
+        word("for", x+83, 91, 45, 32)
+        end = number(price, x+143, 91, 32)
+        word("?", end, 91, 16, 32)
+        return frame
+
+    word("Buy", 466, 43, 57, 34)
+    word("Sell", 698, 43, 58, 34)
+    word("Close", 1537, 48, 18, 18)
+    word("YOURS", 31, 127, 122, 29)
+    word("SELLING", 816, 127, 152, 29)
+    panel[256:278, 72:194] = plum
+    if not loaded:
+        word("Select all", 420, 131, 96, 22)
+        for x in (381, 555):
+            panel[133:151, x:x+3] = plum
+        return frame
+
+    word("Take all back", 1387, 131, 144, 22)
+    panel[260:282, 850:1010] = plum
+    x = number(header_count, 985, 131, 23)
+    word("fish", x+6, 130, 41, 24)
+    panel[144:148, x+56:x+60] = plum
+    word("+", x+68, 138, 14, 15)
+    end = number(header_price, x+84, 131, 23)
+    panel[133:154, end+6:end+65] = plum  # coins
+
+    color = (176, 218, 204) if enabled else (190, 190, 190)
+    panel[656:746, 814:1571] = color
+    size = 35 if hover else 32
+    word("Sell batch", 1019, 684, 68 if hover else 62, size)
+    x = number(count, 1101 if hover else 1094, 685, size)
+    word("fish", x+10, 683, 59, size+2)
+    teal = (25, 95, 91)
+    word("+", x+82, 694, 21, 22, teal)
+    end = number(price, x+107, 685, size, teal)
+    if coin:
+        panel[676:724, end+10:end+58] = plum
+        panel[681:719, end+15:end+53] = (255, 200, 105)
+    if cursor:
+        panel[701:727, 1472:1489] = plum
+        panel[704:724, 1475:1486] = 255
+    return frame
+
+
 class Shop(macro["Trip"]):
     """Use Trip.wait's real polling loop against synthetic panel observations."""
 
@@ -419,6 +498,86 @@ class RecordingTests(unittest.TestCase):
 
 
 class UpdatedShopTests(unittest.TestCase):
+    def test_mint_button_matches_tray_across_scales_and_hover(self):
+        for changes in ({}, dict(hover=True, cursor=True),
+                        dict(count="9", header_count="9", price="3512", header_price="3512")):
+            panel = Image.fromarray(hazel_stall(**changes)[144:930, 158:1762])
+            for width in (1604, 1280, 890):
+                with self.subTest(width=width, changes=changes):
+                    resized = panel.resize((width, round(width*786/1604)), Image.Resampling.BILINEAR)
+                    ui = macro["stall_ui"](np.asarray(resized))
+                    self.assertTrue(ui["ready"] and ui["sell"] and ui["terms"])
+                    self.assertEqual(ui["terms"][0], len(changes.get("count", "13")))
+                    self.assertTrue(ui["batch"] and ui["take_back"])
+
+    def test_no_sell_target_for_mismatch_disabled_or_missing_coin(self):
+        for changes in (dict(count="12"), dict(price="784"), dict(header_count="3"),
+                        dict(header_price="704"), dict(coin=False), dict(enabled=False)):
+            with self.subTest(changes=changes):
+                ui = macro["stall_ui"](hazel_stall(**changes))
+                self.assertTrue(ui["batch"] and ui["take_back"])
+                self.assertFalse(ui["ready"])
+                self.assertIsNone(ui["terms"])
+                self.assertIsNone(ui["sell"])
+
+    def test_cards_redrawing_with_take_back_visible_cannot_confirm_sale(self):
+        frame = hazel_stall()
+        frame[144+260:144+282, 158+850:158+1010] = (243, 230, 200)
+        ui = macro["stall_ui"](frame)
+        self.assertFalse(ui["ready"])
+        self.assertIsNone(ui["sell"])
+        self.assertFalse(Merchant._clear(ui))
+
+    def test_select_all_mint_click_and_verified_clear_from_pixels(self):
+        trip = Shop()
+        merchant = Merchant(trip)
+        empty = hazel_stall(loaded=False)
+        loaded = hazel_stall()
+        hovered = hazel_stall(hover=True, cursor=True)
+        clicks = []
+        trip.run.capture = Mock(side_effect=lambda: loaded if len(clicks) == 1 else empty)
+        trip.wait = lambda detector, timeout: detector(trip.run.capture())
+
+        def click(point, verify):
+            self.assertTrue(verify(hovered if clicks else empty))
+            clicks.append(point)
+            return True
+
+        trip.click_point = click
+        start = macro["stall_ui"](empty)
+        self.assertEqual(start["add_label"], "Select all")
+        staged = merchant._stage(start)
+        self.assertTrue(staged["ready"])
+        result = merchant._sell(staged)
+        self.assertTrue(merchant._clear(result))
+        self.assertEqual(len(clicks), 2)
+        self.assertLess(clicks[0][0], 800)
+        x, y = clicks[1]
+        self.assertTrue(1550 < x < 1710 and 800 < y < 890)
+        self.assertGreaterEqual(trip.run.capture.call_count, 5)
+
+    def test_confirmation_pixels_must_match_the_mint_offer(self):
+        terms = macro["stall_ui"](hazel_stall())["terms"]
+        confirm = macro["sale_confirmation"]
+        dialog = hazel_stall(dialog=True)
+        point = confirm(dialog, terms)
+        self.assertIsNotNone(point)
+        self.assertEqual(confirm(dialog, terms, point), point)
+        self.assertIsNone(confirm(dialog, terms, (0, 0)))
+        self.assertIsNone(confirm(hazel_stall(dialog=True, count="12"), terms))
+        self.assertIsNone(confirm(hazel_stall(dialog=True, price="704"), terms))
+
+    def test_changed_or_displaced_offer_during_hover_cancels_click(self):
+        trip = Shop()
+        merchant = Merchant(trip)
+        start = macro["stall_ui"](hazel_stall())
+        merchant.tray_id = start["tray_id"]
+        for fresh in (hazel_stall(price="784", header_price="784"),
+                      hazel_stall(count="12", header_count="12"),
+                      hazel_stall(enabled=False), np.roll(hazel_stall(), 105, axis=1)):
+            trip.click_point = lambda point, verify: verify(fresh)
+            self.assertFalse(merchant._click(start, "sell"))
+
     def test_compact_map_has_split_top_row(self):
         # The short Town card and the neighboring House card share one row.
         rgb = np.zeros((740, 1200, 3), dtype=np.uint8)

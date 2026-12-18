@@ -2329,6 +2329,7 @@ _STALL_WORDS = {
     'for': '3e0000300000300000fcfc7f30c67831867030c670307c30',
     '?': '3ffffcfc003f0003ff00fff003fc0003fc0000000000ff00',
     '+': '001e00001e00007e00fffffffffffe007e00007e00007800',
+    'Biscuit': '400002e40012b00002f5de5ff512d29cd3529477d2e5cdd2',
     'Buy': '7e0000c60240fe6363c36336cf3f1c78100c000018000030',
     'Sell': '3c00cce600ccc030ccf87ccc0edccc03f0ccc746dffe7c7f',
     'Add all': '21980a71981e51987ed7b8fef5d8be95d8be9dd8bf8fb8ff',
@@ -2389,20 +2390,21 @@ def has_shop_prompt(rgb):
     return shop_prompt_point(rgb) is not None
 
 
-def _coin_signs(pixels):
+def _coin_signs(pixels, *, distant=False):
     """Find the outlined gold coin even if a quest marker covers its left side."""
     h, w = pixels.shape[:2]
     r, g, b = pixels.transpose(2, 0, 1)
     cream = (r > 232) & (g > 220) & (b > 192) & (b < 245)
     gold = (r > 212) & (g > 146) & (g < 225) & (b < 143)
     dark = (r < 96) & (g < 96) & (b < 110)
+    min_size, min_y = (.038, .025) if distant else (.055, .09)
     for rows, cols in ndimage.find_objects(ndimage.label(cream)[0]):
         size = rows.stop - rows.start
-        if not max(12, .055*h) < size < .18*h or not .5*size < cols.stop-cols.start < 1.2*size:
+        if not max(12, min_size*h) < size < .18*h or not .5*size < cols.stop-cols.start < 1.2*size:
             continue
         radius = size / 2
         x, y = cols.stop - radius, rows.start + radius
-        if not .08*w < x < .92*w or not .09*h < y < .95*h:
+        if not .08*w < x < .92*w or not min_y*h < y < .95*h:
             continue
         # Ignore the gold bag icon in the centered hotbar.
         if y > .87*h and abs(x-w/2) < .26*h:
@@ -2415,11 +2417,33 @@ def _coin_signs(pixels):
         if (gold[ys, xs][dist < .6**2].mean() > .13
                 and cream[ys, xs][(.65**2 < dist) & (dist < .95**2)].mean() > .34
                 and dark[ys, xs][(1 < dist) & (dist < 1.16**2)].mean() > .15):
-            yield x, y
+            yield x, y, size
+
+
+def _biscuit_name(rgb, x, y, size):
+    """Find Biscuit's nameplate under the Town coin pin at the original resolution."""
+    h = rgb.shape[0]
+    left, top = max(0, x-size), y+size//2
+    patch = rgb[top:y+2*size, left:x+size]
+    dark = patch.max(axis=2) < 108
+    for rows, cols in ndimage.find_objects(ndimage.label(dark)[0]):
+        height, width = rows.stop-rows.start, cols.stop-cols.start
+        if (width < .035*h or not 2.1*height < width < 3.4*height
+                or dark[rows, cols].mean() < .55):
+            continue
+        cx, cy = left+(cols.start+cols.stop)//2, top+(rows.start+rows.stop)//2
+        if abs(cx-x) > .6*size or cy >= .48*h:
+            continue
+        plate = patch[rows, cols]
+        letters = plate[round(.15*height):round(.89*height),
+                        round(.095*width):round(.905*width)]
+        if _stall_word(letters.min(axis=2) > 148, 'Biscuit'):
+            return cx, cy
+    return None
 
 
 def stall_walk_target(place, rgb):
-    """Locate a striped canopy beside a coin sign. This is never a click target."""
+    """Locate a stall by its coin and canopy or Town name. Never click a marker."""
     if place not in SELLERS or not _shop_frame(rgb):
         return None
     height, width = rgb.shape[:2]
@@ -2427,7 +2451,17 @@ def stall_walk_target(place, rgb):
     w = round(width * h / height)
     pixels = np.asarray(Image.fromarray(rgb).resize((w, h), Image.Resampling.BOX))
     targets = []
-    for cx, cy in _coin_signs(pixels):
+    for cx, cy, size in _coin_signs(pixels, distant=place == 'Town'):
+        # The Town awning is strongly foreshortened on arrival. Its coin
+        # and name are readable before the overhead view hides both.
+        if place == 'Town':
+            name = _biscuit_name(rgb, round(cx*width/w), round(cy*height/h), round(size*height/h))
+            if name:
+                targets.append(np.array([name[0]*w/width, name[1]*h/height]))
+                continue
+            # A tiny badge alone is not evidence for the roof detector.
+            if size <= .055*h or cy <= .09*h:
+                continue
         left, top = max(0, round(cx-.26*h)), max(0, round(cy-.26*h))
         patch = pixels[top:round(cy+.26*h), left:round(cx+.26*h)].astype(np.int16)
         r, g, b = patch.transpose(2, 0, 1)
@@ -2505,22 +2539,35 @@ def _sell_tab_center(ink):
     return None
 
 
-def _sale_terms(ink, question=False):
-    """Read count and price as glyph shapes, independently from each rendering."""
-    spans = ndimage.binary_closing(ink.any(axis=0), np.ones(8, bool))
+def _sale_terms(ink, question=False, *, header=False):
+    """Read the quantity and price separately from each rendering of an offer."""
+    # The smaller header reads "13 fish · +764 coins". The main button
+    # reads "Sell 13 fish +764" followed by the coin, outside this crop.
+    gap = 5 if header else 8
+    spans = ndimage.binary_closing(ink.any(axis=0), np.ones(gap, bool))
     words = [ink[:, span] for span, in ndimage.find_objects(ndimage.label(spans)[0])]
-    if (len(words) != 5 or not _stall_word(words[0], 'Sell batch')
-            or not _stall_word(words[2], 'fish')):
-        return None
-    if question and not _stall_word(words[3], 'for'):
-        return None
+    if header:
+        if len(words) != 5 or not _stall_word(words[1], 'fish'):
+            return None
+        dot = words[2]
+        if dot.shape[1] > 8 or dot.any(axis=1).sum() > 8 or words[4].shape[1] < 30:
+            return None
+        quantity, amount = words[0], words[3]
+    else:
+        if (len(words) != (5 if question else 4)
+                or not _stall_word(words[0], 'Sell batch')
+                or not _stall_word(words[2], 'fish')):
+            return None
+        if question and not _stall_word(words[3], 'for'):
+            return None
+        quantity, amount = words[1], words[-1]
 
     def parts(word):
         edges = np.flatnonzero(np.diff(np.r_[False, word.any(axis=0), False]))
         return [word[:, a:b] for a,b in edges.reshape(-1,2)]
 
-    count = parts(words[1])
-    price = parts(words[4] if question else words[3])
+    count = parts(quantity)
+    price = parts(amount)
     if not 1 <= len(count) <= 4 or not 2 <= len(price) <= 11:
         return None
     if question:
@@ -2532,7 +2579,7 @@ def _sale_terms(ink, question=False):
     for part in count + price:
         y = np.flatnonzero(part.any(axis=1))
         crop = part[y[0]:y[-1]+1]
-        if crop.shape[0] <= 10:
+        if crop.shape[0] <= (7 if header else 10):
             result.append(None)  # Decimal point or thousands separator
             continue
         img = Image.fromarray(crop.astype('uint8') * 255)
@@ -2587,7 +2634,37 @@ def sale_confirmation(rgb, terms, target=None):
     return None
 
 
-
+def _sell_offer(panel, header):
+    """Return bounds and terms for a mint Sell button matching the staged tray."""
+    expected = _sale_terms(header, header=True)
+    if not expected:
+        return None
+    # Find the actual filled button. Its size can change on hover.
+    left, top = 792, 636
+    region = panel[top:768, left:1592]
+    r, g, b = region.astype(np.int16).transpose(2, 0, 1)
+    mint = ((abs(r-176) < 38) & (abs(g-218) < 35) & (abs(b-204) < 35)
+            & (g > r+19) & (g > b))
+    for rows, cols in ndimage.find_objects(ndimage.label(mint)[0]):
+        height, width = rows.stop-rows.start, cols.stop-cols.start
+        if (width < 640 or not 60 <= height <= 122 or mint[rows, cols].mean() < .65
+                or abs(cols.start + cols.stop - 800) > 60):
+            continue
+        button = region[rows, cols]
+        # Read through the end of the price. The coin's outline and the
+        # mouse cursor farther right must not become extra words.
+        gold = (button[:, :, 0] > 201) & (button[:, :, 1] > 128) & (button[:, :, 2] < 142)
+        coins = [(ys, xs) for ys, xs in ndimage.find_objects(ndimage.label(gold)[0])
+                 if 16 <= ys.stop-ys.start <= 60 and 16 <= xs.stop-xs.start <= 60
+                 and .56*width < xs.start < .81*width and gold[ys, xs].sum() > 60]
+        if len(coins) != 1:
+            continue
+        _, coin = coins[0]
+        ink = button[4:-4, width//10:coin.start-8].max(axis=2) < 133
+        terms = _sale_terms(ink)
+        if _terms_match(expected, terms):
+            return (left+cols.start, top+rows.start, left+cols.stop, top+rows.stop), terms
+    return None
 
 
 def stall_ui(rgb):
@@ -2646,30 +2723,30 @@ def stall_ui(rgb):
             disabled = ((letters < 120).sum() < 8 and
                         any(_stall_word(letters < 194, word) for word in ('Select all','Add all')))
         stock = selected and not disabled and ink[200:344, 48:255].mean() > .01
-        batch = selected and ink[200:344, 833:1040].mean() > .01
-        # Hovering over the button can hide the last word with the game cursor.
-        take_back = batch and (_stall_word(ink[120:163, 1370:1550], 'Take all back') or
-                               _stall_word(ink[120:163, 1370:1450], 'Take'))
-        button = panel[667:735, 832:1562]
-        green = np.abs(button.astype(np.int16) - [176, 218, 204]).max(axis=2) < 28
-        label = button.max(axis=2) < 105
-        start = int(label.any(axis=0).argmax())
-        coin = (button[:, :, 0] > 201) & (button[:, :, 2] < 132)
-        ready = (batch and take_back and green.mean() > .60 and coin.sum() > 60 and
-                 _stall_word(label[:, start:start + 58], 'Sell batch'))
+        cards = selected and ink[200:344, 833:1040].mean() > .01
+        # Keep checking the tray even while its cards redraw. The cursor
+        # can hide the last word of the Take all back control.
+        take_back = selected and (_stall_word(ink[120:163, 1370:1550], 'Take all back') or
+                                  _stall_word(ink[120:163, 1370:1450], 'Take'))
+        batch = cards or take_back
         # The rendered count and price in the tray header stay outside the
         # hover effects. Also include the first row of fish names, not moving art.
         tray_id = None
-        header = ink[119:164, 970:1320]
-        if batch and header.sum() >= 25:
+        header = ink[119:164, 975:1320]
+        if cards and header.sum() >= 25:
             names = np.packbits(ink[260:296, 840:1550]).tobytes()
             tray_id = (np.packbits(header).tobytes(), int.from_bytes(names, 'big'))
-        terms = _sale_terms(button.max(axis=2)<133) if ready else None
+        offer = _sell_offer(panel, header) if take_back and tray_id else None
+        terms = sell = sell_bounds = None
+        if offer:
+            (x0, y0, x1, y1), terms = offer
+            sell = point(x0+.87*(x1-x0), (y0+y1)/2)
+            sell_bounds = (point(x0, y0), point(x1, y1))
         return {'terms': terms, 'tray_id': tray_id, 'x': point(1547, 56), 'tab': point(sell_tab, 57), 'scale': width / 1604,
                 'add': add_all, 'add_label': add_label,
-                'sell': point(1194, 701) if selected else None,
+                'sell': sell, 'sell_bounds': sell_bounds,
                 'take_back': point(1460, 141) if take_back else None,
-                'selected': selected, 'ready': bool(ready),
+                'selected': selected, 'ready': bool(offer),
                 'stock': bool(stock), 'batch': bool(batch), 'disabled': bool(disabled)}
     return None
 
@@ -3125,7 +3202,7 @@ class Merchant:
             return False
         # Keep the cursor beyond the label used for the post-hover check.
         scale = panel['scale']
-        offsets = {'tab': 68, 'add': 61, 'take_back': 74, 'sell': 260, 'x': 30}
+        offsets = {'tab': 68, 'add': 61, 'take_back': 74, 'sell': 0, 'x': 30}
         if panel.get('add_label') == 'Select all':
             offsets['add'] = 73
         target = point[0] + round(offsets[control] * scale), point[1]
@@ -3135,7 +3212,14 @@ class Merchant:
             if not current or not current.get(control):
                 return False
             tolerance = max(3, round(8 * scale)) if control == 'add' else 3
-            if max(abs(a - b) for a, b in zip(current[control], point)) > tolerance:
+            if control == 'sell' and current.get('sell_bounds'):
+                (left, top), (right, bottom) = current['sell_bounds']
+                # A hover can expand the button. The intended click must
+                # still be in the clear area beyond the verified offer.
+                if not (left + .81*(right-left) < target[0] < right - .05*(right-left)
+                        and top + .2*(bottom-top) < target[1] < bottom - .2*(bottom-top)):
+                    return False
+            elif max(abs(a - b) for a, b in zip(current[control], point)) > tolerance:
                 return False
             if control == 'sell':
                 return (current['selected'] and current['batch'] and current['ready']
@@ -3229,6 +3313,7 @@ class Merchant:
             if staged:
                 if not self.staged:
                     return None
+                self.run.report('Fish stall · Comparing tray and Sell button totals')
                 # Cards can arrive before the selling price and button.
                 self.tray_id = staged.get('tray_id') if staged['ready'] else None
                 ready = self._panel(lambda ui: ui['batch'] and ui['ready']
@@ -3375,7 +3460,7 @@ class Merchant:
             self.tray_id = None
             panel = self._stage(panel)
             if not panel:
-                return self._fail('Selection or tray price not confirmed')
+                return self._fail('Could not verify selection and Sell button totals')
             if previous is not None and panel['tray_id'] == previous:
                 self.tray_id = previous
                 return self._fail('Same batch reappeared · Check the inventory')
@@ -3708,6 +3793,7 @@ class Trip:
         self.step('zoom', -12, False)
         rate, previous, scans = 1.615, None, 0
         best_turn, stalled = 181, 0
+        checked_town_view = False
         for _ in range(10):
             if not self.active():
                 return None
@@ -3746,6 +3832,25 @@ class Trip:
                             return 'checkpoint'
             if score >= .60:
                 self.verified_landmark = True
+            if (seeking_seller and place == 'Town' and not checked_town_view
+                    and score >= .55 and abs(angle) < 3):
+                # Biscuit is beyond the top of the overhead spawn view.
+                # Lower the pitch in place, then restore and recheck the
+                # heading before permitting any blind search movements.
+                checked_town_view = True
+                self.run.report('Town · Checking for Biscuit below the coin sign')
+                for _ in range(2):
+                    self.step('tilt', -18, False)
+                    if not self.active():
+                        return None
+                    view = self.run.capture()
+                    if seller_sighting(place, view):
+                        return 'seller'
+                    if rod_slot(view) is None:
+                        return None
+                self.step('tilt', 36, False)
+                previous = None
+                continue
             if score < .55 or (score < .60 and abs(angle) < 3):
                 if scans >= 3:
                     return None
@@ -3928,6 +4033,17 @@ class Trip:
                 self.seller_failure = 'Seller route paused · Fishing controls missing'
                 return False
             target = stall_walk_target(place, frame)
+            if not target and place == 'Town':
+                # A passing player can briefly cover Biscuit's name. Wait
+                # in place and require a fresh marker or the real prompt.
+                def reacquire(view):
+                    if has_shop_prompt(view):
+                        return 'prompt'
+                    if rod_slot(view) is not None:
+                        return stall_walk_target(place, view)
+                target = self.wait(reacquire, .8)
+                if target == 'prompt':
+                    return True
             h, w = frame.shape[:2]
             # Reject a moving marker before the first step and a jump to an
             # unrelated target afterwards. Never walk on the previous frame.
@@ -3939,7 +4055,7 @@ class Trip:
             if distance < .065 or (last_distance is not None and distance >= last_distance-.008):
                 break
             if recording:
-                recording.note('Tracking striped stall', target)
+                recording.note('Tracking seller stall', target)
             key = ''
             if abs(dy) > .42*abs(dx):
                 key += 'w' if dy < 0 else 's'
@@ -4034,6 +4150,8 @@ class Trip:
             return False
         frame = self.run.capture()
         sighting = look(frame)
+        if here == 'seller' and not sighting:
+            sighting = self.wait(look, .8)
         if sighting:
             return approach(sighting)
         if here != 'spawn':
