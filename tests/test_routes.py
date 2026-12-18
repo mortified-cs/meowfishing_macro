@@ -323,6 +323,16 @@ class RouteTests(unittest.TestCase):
         both[:, :960] = town_view(offset=(-318, -180))[:, :960]
         self.assertIsNone(detect("Town", both))
 
+    def test_town_pin_touching_bottom_has_no_visible_nameplate(self):
+        frame = np.full((480, 853, 3), (127, 133, 85), np.uint8)
+        y, x = np.ogrid[:480, :853]
+        dist = (x-580)**2 + (y-447)**2
+        for radius, color in [(38, (42, 34, 48)), (33, (250, 244, 226)),
+                              (17, (42, 34, 48)), (14, (255, 201, 105))]:
+            frame[dist < radius**2] = color
+        self.assertTrue(list(macro["_coin_signs"](frame, distant=True)))
+        self.assertIsNone(macro["stall_walk_target"]("Town", frame))
+
     def test_biscuit_in_view_interrupts_tilt_before_overhead_search(self):
         run = self.session("Town", "Town")
         trip = run.trip

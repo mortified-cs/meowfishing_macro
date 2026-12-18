@@ -2424,6 +2424,9 @@ def _biscuit_name(rgb, x, y, size):
     """Find Biscuit's nameplate under the Town coin pin at the original resolution."""
     h = rgb.shape[0]
     left, top = max(0, x-size), y+size//2
+    # A coin touching the bottom edge leaves no nameplate pixels.
+    if top >= .48*h:
+        return None
     patch = rgb[top:y+2*size, left:x+size]
     dark = patch.max(axis=2) < 108
     for rows, cols in ndimage.find_objects(ndimage.label(dark)[0]):
