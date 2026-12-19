@@ -34,8 +34,13 @@ SELLERS = {'Town': 'Biscuit', 'Creek woods': 'Hazel', 'The marsh': 'Tansy'}
 OCEAN_HEADINGS = {'Town': 8.3, 'Creek woods': -42.7, 'The marsh': 5.}
 
 
-# Highest first. Cave and Beach use their local pond routes.
-RETURN_ORDER = ('Crystal cave', 'The beach', 'The marsh', 'Creek woods', 'Town')
+# Each area has an ocean side. Only offer walks with known landmarks.
+# The Beach has an existing shoreline route instead of an overhead heading.
+MAPPED_BAYS = (*OCEAN_HEADINGS, 'The beach')
+
+# Highest first. Ranked preferences are independent of which bays are mapped.
+RANKED_SHORES = {'Crystal cave': 'pond', 'The beach': 'pond', 'The marsh': 'bay',
+                 'Creek woods': 'bay', 'Town': 'bay'}
 
 
 def seller_area(shore):
@@ -47,7 +52,7 @@ def best_return(menu):
     # A quest stamp or a visible card alone doesn't authorize travel.
     if not menu or not menu.get('current'):
         return None
-    return next((p for p in RETURN_ORDER
+    return next((p for p in RANKED_SHORES
                  if p == menu['current'] or p in menu['places']), None)
 
 
@@ -1408,6 +1413,14 @@ class FishingRun:
         self.report(f'{reason} · {plan} ({self.route_recoveries}/2)')
         return True
 
+    def select_shore(self, selection, ocean=False):
+        # Keep the Travel area separate from its local pond or ocean side.
+        self.biome, shortcut = destination(selection)
+        self.ocean_side = shortcut or (ocean and self.biome in (*MAPPED_BAYS, 'Current spot'))
+        # bay selects the alternate entry in ROUTES. Other mapped areas
+        # use their own overhead ocean walks in Trip.navigate.
+        self.bay = self.ocean_side and (self.biome, True) in ROUTES
+
     def travel_to_water(self):
         """A failed route may retry via a fresh, verified spawn."""
         if self.simple or self.sale_interrupted or not self.active():
@@ -1727,7 +1740,7 @@ class FishingRun:
                     return False
                 self.report('Stopped · Could not verify the area after Play')
                 return True
-            self.biome, self.bay = place, False
+            self.select_shore(place, self.ocean_side)
         self.release()
         self.respawning = self.arrived = self.travel_started = False
         self.route_phase = self.last_target = self.known_spot = None
@@ -3912,7 +3925,7 @@ class Trip:
         if run.biome == 'Current spot':
             if (menu['current'], False) not in ROUTES:
                 return False
-            run.biome, run.bay = menu['current'], False
+            run.select_shore(menu['current'], run.ocean_side)
         place = run.biome
         via = 'The marsh' if place == 'Town' else 'Town'
         # Focus may have changed immediately after sending the return click.
@@ -3939,7 +3952,7 @@ class Trip:
             menu = self.open_map()
         if not menu or menu['current'] != place or not self.active():
             return False
-        run.report('Return verified · ' + ('Bay' if run.bay else place))
+        run.report('Return verified · ' + place.title() + (' bay' if run.ocean_side or run.bay else ''))
         return self.back_to_game()
 
     def jump(self, place, menu=None):
@@ -4158,7 +4171,7 @@ class Trip:
             place = best_return(menu)
             if not place:
                 return False
-            shore = 'ocean dock' if place in OCEAN_HEADINGS else 'pond'
+            shore = RANKED_SHORES[place]
             self.run.report('Best unlocked spot · ' + place.title() + ' ' + shore)
         if menu['current'] == place and not menu['places']:
             if not self.back_to_game():
@@ -4167,13 +4180,13 @@ class Trip:
             return False
         if not self.active():
             return False
-        ocean = place in OCEAN_HEADINGS and (ranked or self.run.ocean_side)
+        use_bay = RANKED_SHORES[place] == 'bay' if ranked else self.run.ocean_side
+        ocean = place in OCEAN_HEADINGS and use_bay
         here = self.locate(place, ocean=True) if ocean else self.locate(place)
         if here != 'spawn' or not self.active():
             return False
         if ranked:
-            self.run.biome, self.run.bay = place, False
-            self.run.ocean_side = place in OCEAN_HEADINGS
+            self.run.select_shore(place, use_bay)
         return True
 
     def adjust_walk(self, landmark, frame):
@@ -4607,7 +4620,8 @@ class Trip:
                 return fail('Could not verify Travel to ' + place)
         elif not self.back_to_game():
             return fail('Could not close Travel')
-        self.run.biome = shore
+        if self.run.biome == 'Current spot':
+            self.run.select_shore(shore, self.run.ocean_side)
 
         def look(frame):
             return seller_sighting(place, frame)
@@ -5053,7 +5067,7 @@ class Panel:
     def _sale_area(self):
         area = self.app.get('biome')
         if self.app.running and (area == 'Current spot' or self.app.run.best_spot):
-            return 'Bay' if self.app.run.bay else self.app.run.biome
+            return self.app.run.biome
         return area
 
     def _toggle(self, name):
@@ -5346,10 +5360,9 @@ class Panel:
         biome = self._sale_area() if a.get('advanced') else 'Current spot'
         ocean = a.run.ocean_side if a.running else a.get('ocean_side')
         spot = POOLS.get(biome,biome)
-        if biome == 'Bay':
-            spot = 'Bay · via The beach'
-        elif biome in OCEAN_HEADINGS and ocean:
-            spot = biome.title() + ' · Ocean dock'
+        if biome == 'Bay' or (biome in MAPPED_BAYS and ocean):
+            place, _ = destination(biome)
+            spot = place.title() + ' · Ocean bay'
         elif biome in ('Town', 'Crystal cave'):
             spot = f'{biome} · {spot}'
         self._icon('Locations',257,52,14,MUTED)
@@ -5387,7 +5400,7 @@ class Panel:
         if note:
             self._text(LEFT+51,y+11,note,12.5,MUTED,'regular')
         value = self.app.get(name)
-        if name == 'ocean_side' and self.app.running and self.app.run.best_spot:
+        if name == 'ocean_side' and self.app.running:
             value = self.app.run.ocean_side
         self._switch(y,bool(value) and available,name,enabled)
 
@@ -5413,10 +5426,11 @@ class Panel:
         available = supports_selling(area)
         destination = seller_area(area)
         if area == 'Current spot':
-            note = 'Beach, Bay and Crystal Cave sell in Town.'
+            note = 'The Beach and Crystal Cave sell in Town.'
         elif available:
             seller = SELLERS[destination]
-            note = f'{area.title()} · {seller}'
+            name = 'Beach bay' if area == 'Bay' else area.title()
+            note = f'{name} · {seller}'
             if destination != area:
                 note += ' in ' + destination.title()
         else:
@@ -5459,14 +5473,14 @@ class Panel:
             bg = '#31151F' if selected else (HOT if self.hover == name and not running else CARD)
             self._rect(rect,bg,8,'#A5243E' if selected else EDGE)
             self._icon(icons[i],x+23,y,18,PINK if selected else MUTED)
-            label = name.title() if name in SELLERS or name == 'The beach' else name
+            label = 'Beach bay' if name == 'Bay' else name.title() if name in MAPPED_BAYS else name
             self._text(x+44,y,label,14.5,WHITE if selected else SOFT)
             if name in SELLERS:
                 self._text(right-43,y,SELLERS[name],13,PINK if selected else MUTED,'regular','r')
             elif name in ('The beach', 'Crystal cave'):
                 self._text(right-43,y,'Sell in Town',13,PINK if selected else MUTED,'regular','r')
-            if name == 'Bay':
-                self._text(x+82,y,'via The Beach',12.5,MUTED)
+            elif name == 'Bay':
+                self._text(right-43,y,'Shortcut',13,PINK if selected else MUTED,'regular','r')
             self._dot(right-22,y,7,bg,ACCENT if selected else '#63636F',1.5)
             if selected:
                 self._dot(right-22,y,3.5,ACCENT)
@@ -5476,7 +5490,7 @@ class Panel:
         if seller:
             info = f'Auto sell · {seller} in {destination.title()}'
             if destination != biome and not self.app.get('best_spot'):
-                info += ' · Return to ' + biome.title()
+                info += ' · Return to ' + ('Beach bay' if biome == 'Bay' else biome.title())
         elif biome == 'Current spot':
             info = 'Auto sell checks the current area in Travel.'
         else:
@@ -5484,17 +5498,18 @@ class Panel:
         self._text(LEFT+19,349,info,15,PINK,'bold')
         if supports_selling(biome):
             self._row(388, 'best_spot', 'Best unlocked spot after selling', 'Locations', not running,
-                      'Crystal Cave → Beach → Marsh → Creek Woods → Town')
+                      'Ponds first in Cave and Beach, then Marsh, Creek and Town bays')
         else:
             self._text(LEFT+19,389,'Using a 16:9 view. Failed shore routes retry up to twice.',14,SOFT)
-        if biome in (*OCEAN_HEADINGS, 'Current spot'):
-            label = 'Use the local ocean dock'
-            if biome == 'Current spot':
-                label += ' on a reset or local return'
+        if biome == 'Bay':
+            self._text(LEFT+19,433,'Shortcut to the ocean side of The Beach.',14,MUTED)
+        elif biome in (*MAPPED_BAYS, 'Current spot'):
+            label = ('Use the local bay where mapped' if biome == 'Current spot'
+                     else 'Fish the ocean bay in ' + biome.title())
             self._row(431, 'ocean_side', label, 'Bay', not running)
-        elif supports_selling(biome):
-            self._text(LEFT+19,433,'Cave and Beach use ponds. The other areas use ocean docks.'
-                       if self.app.get('best_spot') else 'Return to the selected shore and cast again.',14,MUTED)
+        else:
+            self._row(431, 'ocean_side', 'Ocean bay in ' + biome.title(), 'Bay', False,
+                      'Bay walk not mapped yet. Uses the local fishing spot.', False)
 
     def _replays(self):
         import os
@@ -5582,7 +5597,8 @@ class App:
         self.quit_hotkeys = threading.Event()
         self.status = tk.StringVar(root, value='Ready')
         self.options = dict(advanced=False, open_crates=True, auto_sell=False,
-                            biome='Current spot', ocean_side=False, best_spot=False)
+                            biome='Current spot', best_spot=False)
+        self.bay_choices = set()
         self.paused = False
         self.caught = 0
         self.elapsed = '00:00:00'
@@ -5623,6 +5639,8 @@ class App:
     def get(self, name):
         if name == 'christmas':
             return self.christmas.is_set()
+        if name == 'ocean_side':
+            return self.options['biome'] == 'Bay' or self.options['biome'] in self.bay_choices
         return self.options[name]
 
     def set(self, name, value):
@@ -5632,7 +5650,16 @@ class App:
             return
         if self.running and name != 'open_crates':
             return
-        self.options[name] = value
+        if name == 'ocean_side':
+            area = self.options['biome']
+            if area not in (*MAPPED_BAYS, 'Current spot'):
+                return
+            if value:
+                self.bay_choices.add(area)
+            else:
+                self.bay_choices.discard(area)
+        else:
+            self.options[name] = value
         if name == 'auto_sell' and not value:
             self.sale_progress = 0
         if self.running:
@@ -5765,10 +5792,9 @@ class App:
         run.fullscreen = run.approach = run.auto_aim = advanced
         if advanced:
             run.auto_sell = self.get('auto_sell')
-            run.ocean_side = self.get('ocean_side') and self.get('biome') in (*OCEAN_HEADINGS, 'Current spot')
             run.best_spot = self.get('best_spot') and run.auto_sell and supports_selling(self.get('biome'))
             run.open_crates = self.get('open_crates')
-            run.biome, run.bay = destination(self.get('biome'))
+            run.select_shore(self.get('biome'), self.get('ocean_side'))
             run.sale_progress = self.sale_progress
         self.caught = 0
         self.active_time = 0.

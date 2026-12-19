@@ -1364,6 +1364,55 @@ class RouteTests(unittest.TestCase):
                 self.assertIsNone(macro["water_target"](dock, ocean=True))
                 self.assertIsNotNone(macro["water_target"](dock, ocean=True, heat=True))
 
+    def test_local_bay_selection_survives_sale_in_its_own_area(self):
+        for area in ("Town", "Creek woods", "The marsh", "The beach"):
+            for selection in (area, "Current spot"):
+                with self.subTest(area=area, selection=selection):
+                    run, trip, merchant, _ = self.sale_session(selection, area)
+                    run.select_shore(selection, ocean=True)
+                    self.assertFalse(run.visit_stall())
+                    merchant.trade.assert_called_once_with(dry_run=False)
+                    self.assertEqual(run.biome, area)
+                    self.assertTrue(run.ocean_side)
+                    trip.navigate.assert_called_once_with(area, area == "The beach")
+                    if area == "The beach":
+                        self.assertEqual(trip.travel, ["Town", "The beach"])
+                        self.assertEqual(run.aim, macro["ROUTES"][area, True][2])
+                    else:
+                        self.assertNotIn("The beach", trip.travel)
+                        trip.locate.assert_any_call(area, ocean=True)
+
+    def test_current_spot_keeps_the_area_on_play_and_route_recovery(self):
+        for area in ("Town", "Creek woods", "The marsh", "The beach", "Crystal cave", "Ice lake"):
+            for event in ("play", "reset"):
+                with self.subTest(area=area, event=event):
+                    run = self.session("Current spot", area)
+                    run.select_shore("Current spot", ocean=True)
+                    if event == "play":
+                        with patch.dict(env, rod_slot=lambda _: True):
+                            self.assertFalse(run.resume_after_play())
+                    else:
+                        self.assertTrue(run.trip.reset_route())
+                    self.assertEqual(run.biome, area)
+                    self.assertEqual(run.ocean_side, area not in ("Crystal cave", "Ice lake"))
+                    self.assertEqual(run.bay, area == "The beach")
+
+    def test_ranked_beach_pond_overrides_local_bay_only_after_verified_sale(self):
+        for ranked, batches in [(False, 1), (True, 0), (True, 1)]:
+            with self.subTest(ranked=ranked, batches=batches):
+                run, trip, merchant, _ = self.sale_session("The beach", "The beach")
+                run.select_shore("The beach", ocean=True)
+                run.best_spot = ranked
+                merchant.batches = batches
+                trip.open_map = lambda: dict(current=trip.current, places={
+                    p: (1, 2) for p in ("Town", "The beach") if p != trip.current})
+                self.assertFalse(run.visit_stall())
+                bay = not (ranked and batches)
+                self.assertEqual((run.biome, run.ocean_side, run.bay), ("The beach", bay, bay))
+                trip.navigate.assert_called_once_with("The beach", bay)
+                self.assertEqual(run.aim, macro["ROUTES"]["The beach", bay][2])
+                self.assert_cast_after_walk(run, run.capture.return_value)
+
     def test_best_spot_uses_go_buttons_and_falls_back_in_order(self):
         best = macro["best_return"]
         self.assertIsNone(best(None))

@@ -162,6 +162,40 @@ class Checks(unittest.TestCase):
             panel.targets['ocean_side'][1]()
             self.assertFalse(app.get('ocean_side'))
 
+    def test_local_bay_choice_belongs_to_the_selected_area(self):
+        window = tk.Tk()
+        window.withdraw()
+        app = Preview(window, None)
+        self.addCleanup(app.close)
+        panel = app.panel
+        panel._mode(True)
+        panel._switch_tab('Locations')
+        for area in ('Town', 'Creek woods', 'The marsh', 'The beach', 'Current spot'):
+            with self.subTest(area=area):
+                panel._location(area)
+                self.assertFalse(app.get('ocean_side'))
+                panel.targets['ocean_side'][1]()
+                self.assertTrue(app.get('ocean_side'))
+        for area in ('Crystal cave', 'Ice lake'):
+            with self.subTest(area=area), patch.object(panel, '_text', wraps=panel._text) as text:
+                panel._location(area)
+                labels = [c.args[2] for c in text.call_args_list]
+                self.assertIn('Ocean bay in ' + area.title(), labels)
+                self.assertTrue(any('not mapped yet' in label for label in labels))
+                self.assertNotIn('ocean_side', panel.targets)
+                panel._toggle('ocean_side')
+                self.assertFalse(app.get('ocean_side'))
+        panel._location('The beach')
+        self.assertTrue(app.get('ocean_side'))
+        panel.targets['ocean_side'][1]()
+        self.assertFalse(app.get('ocean_side'))
+        panel._location('Bay')
+        self.assertTrue(app.get('ocean_side'))
+        panel._location('The beach')
+        self.assertFalse(app.get('ocean_side'))
+        panel._location('Town')
+        self.assertTrue(app.get('ocean_side'))
+
     def test_seller_controls_and_locations(self):
         window = tk.Tk()
         window.withdraw()
@@ -196,7 +230,10 @@ class Checks(unittest.TestCase):
                 self.assertEqual('auto_sell' in panel.targets, available)
                 switch.assert_any_call(224, available, 'auto_sell', available)
                 if seller:
-                    self.assertIn(f'0/10 fish · {area.title()} · {seller}', labels)
+                    title = 'Beach bay' if area == 'Bay' else area.title()
+                    self.assertIn(f'0/10 fish · {title} · {seller}', labels)
+                    if area == 'Bay':
+                        self.assertIn('The Beach · Ocean bay', labels)
                 elif not available:
                     self.assertTrue(any('Unavailable here' in label for label in labels))
                     self.assertIsNone(panel._hit(720, 224))
@@ -280,6 +317,12 @@ class Checks(unittest.TestCase):
                 self.assertEqual((run.biome, run.bay), ('The beach', bay))
                 self.assertEqual(m['seller_area'](run.biome), 'Town')
                 stop()
+            panel._location('The beach')
+            panel._toggle('ocean_side')
+            run = start()
+            self.assertTrue(run.ocean_side and run.bay)
+            self.assertEqual(run.biome, 'The beach')
+            stop()
             panel.targets['auto_sell'][1]()
             self.assertFalse(start().auto_sell)
             stop()
