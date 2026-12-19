@@ -2,45 +2,24 @@
 
 [**Download the multi-area branch**](https://github.com/mortified-cs/meowfishing_macro/archive/refs/heads/feature/multi-area-selling.zip) · [Branch install checks](https://github.com/mortified-cs/meowfishing_macro/actions/workflows/install.yml?query=branch%3Afeature%2Fmulti-area-selling)
 
-To try this branch, extract the whole ZIP. Run **Install.cmd** on Windows or `bash Install.command` in the extracted folder on Mac. These installers use the usual app location and can replace a previous installation. The [published installer](https://github.com/AloeVeraZ/meowfishing_macro/releases/latest) and the app's update button still use upstream releases. Accepting an upstream update can replace this branch.
+**Install this ZIP once to get the fork updater.** Extract the whole folder. Earlier builds check the original author's releases and can replace the fork. These installers use the usual app location and can replace an existing installation.
 
 **F8** starts fishing in Roblox. **F9** stops. Switch away from the game to pause.
 
-## Install the upstream release
+## Install the fork
 
-For the upstream release, download **Meowfishing-Setup.cmd** once. The same file works on both systems and selects the native build automatically. You need an internet connection. Setup installs its own Python and libraries in your account. No separate Python install, administrator access or sudo is required.
-
-| Device | How to run the downloaded file | Where to find the app |
+| Device | Run from the extracted folder | Where to find the app |
 | --- | --- | --- |
-| Windows 10 or 11, x64 or ARM64 | Double-click **Meowfishing-Setup.cmd** | Start menu and optional desktop shortcut |
-| macOS 14+, Apple Silicon or Intel | In Terminal run `bash ~/Downloads/Meowfishing-Setup.cmd` | `~/Applications/Meowfishing Macro.app` |
+| Windows 10 or 11, x64 or ARM64 | Double-click **Install.cmd** | Start menu and optional desktop shortcut |
+| macOS 14+, Apple Silicon or Intel | In Terminal run `bash Install.command` | `~/Applications/Meowfishing Macro.app` |
+
+Setup downloads its own Python runtime and packages. It checks the runtime archive and uses pinned package hashes. You need an internet connection. Setup runs in your account without administrator access.
 
 **Choose Yes at the desktop prompt** to add a shortcut with the fishing cat icon. Pressing Enter selects Yes. Choose No to skip it. If you already have a shortcut from setup, it keeps working after an update.
 
 On Mac, allow **Accessibility** and **Screen Recording** for the app when prompted and reopen it. Keep the entire game on one display. Use **Fn+F8** and **Fn+F9** if your keyboard uses the function row for media controls. If macOS restricts key monitoring, use the panel buttons.
 
 A 32-bit Windows shell on a 64-bit PC selects the native runtime. [Roblox requires 64-bit Windows](https://en.help.roblox.com/hc/en-us/articles/203312800-Computer-Hardware-Operating-System-Requirements), so setup stops on a 32-bit OS.
-
-<details>
-<summary>Install from a terminal without downloading by hand</summary>
-
-Windows PowerShell
-
-```powershell
-$setup = Join-Path $env:TEMP ("Meowfishing-" + [guid]::NewGuid() + ".cmd")
-curl.exe -fsSL -o $setup https://github.com/AloeVeraZ/meowfishing_macro/releases/latest/download/Meowfishing-Setup.cmd
-if ($LASTEXITCODE -eq 0) { & $setup }
-```
-
-macOS Terminal
-
-```bash
-setup=$(mktemp) && curl -fsSL -o "$setup" https://github.com/AloeVeraZ/meowfishing_macro/releases/latest/download/Meowfishing-Setup.cmd && bash "$setup"
-```
-
-The readable [setup script template](package.py) checks the downloaded package against a pinned SHA-256 digest. The OS installers verify the standalone Python archive and use hashed package locks. For a source checkout, run `Install.cmd` on Windows or `bash Install.command` on Mac from the extracted folder.
-
-</details>
 
 ## Start fishing
 
@@ -129,13 +108,13 @@ The app keeps the last three attempts, with up to 240 images per attempt. To rem
 
 ## Updates and removal
 
-The **MEOWFISHING** logo checks the latest stable GitHub release at startup and every six hours. It shows your installed version. Click the logo to check again or install an available update.
+Click **MEOWFISHING** in the top left to check [mortified-cs/meowfishing_macro on feature/multi-area-selling](https://github.com/mortified-cs/meowfishing_macro/tree/feature/multi-area-selling). The app checks at startup and every six hours. It compares the installed app files to that branch so releases and version bumps are optional. Documentation-only changes do not trigger an update.
 
-- **Green · Up to date** means the installed version is current.
-- **Red · Update needed** means a newer version is available. Click and confirm to stop fishing, verify the installer against GitHub's SHA-256 digest, and install it. The app reopens without starting a fishing session. Press **F8** when ready.
-- **Amber · Check failed** means the latest version could not be verified. Click to retry or wait for the next automatic check in 30 minutes.
+- **Fork · Up to date** means the installed app files match. Click the logo to check again.
+- **Install** shows the first eight characters of the offered commit. Press **F9** if fishing is running. Click the logo, check the branch and build, then confirm to download, install and restart. This follows a development branch. A commit may still be undergoing tests. Check the [install results](https://github.com/mortified-cs/meowfishing_macro/actions/workflows/install.yml) before accepting a build.
+- **Check failed** means the app could not verify the update. Click to retry or wait 30 minutes for another check.
 
-Checks run in the background and do not send game screenshots or fishing logs. Installation requires your confirmation. If you still have a version before 1.5.0, run the [latest installer](https://github.com/AloeVeraZ/meowfishing_macro/releases/latest/download/Meowfishing-Setup.cmd) once to get the update button. Use the same installer to recover from a failed update.
+The updater rechecks the offered commit, downloads the required files from that commit and verifies their Git blob IDs and sizes before running setup. It checks the installed files before reopening the app. The new session starts with fishing stopped and default settings. Recheck your options before pressing **F8**. Checks do not send screenshots, replays or logs. If setup fails, reinstall using the branch ZIP above.
 
 On Mac, remove the optional Desktop link separately when uninstalling. On Windows, remove the app's shortcuts and its folder at `%LOCALAPPDATA%\Programs\MeowfishingMacro` to uninstall. On macOS, remove `~/Applications/Meowfishing Macro.app`. The Mac launcher writes startup errors to `~/Library/Logs/Meowfishing Macro.log`.
 
@@ -143,6 +122,6 @@ On Mac, remove the optional Desktop link separately when uninstalling. On Window
 
 The [running-baseline tag](https://github.com/AloeVeraZ/meowfishing_macro/tree/running-baseline) preserves the original Windows program and shoreline data byte for byte. The cross-platform release shares the fishing engine and adds a native macOS adapter. The macro uses visible game frames and keyboard and mouse input. Use it only where automation is allowed.
 
-[GitHub Actions](https://github.com/AloeVeraZ/meowfishing_macro/actions/workflows/install.yml) exercises native installs, panel rendering, mode selection and shoreline loading on all four targets. Those checks do not run Roblox. Live fishing was tested on Windows x64. Gameplay on Windows ARM64 and macOS still needs live testing.
+[GitHub Actions](https://github.com/mortified-cs/meowfishing_macro/actions/workflows/install.yml) exercises native installs and updates, panel rendering, mode selection and shoreline loading on all four targets. Those checks do not run Roblox. Live fishing was tested on Windows x64. Gameplay on Windows ARM64 and macOS still needs live testing.
 
 For maintainers, `python build_icons.py` compiles the SVG into PNG, ICNS and ICO resources using `resvg-py`. Running `python package.py v1.5.0` creates the universal launcher, application archive and checksums in `dist/`. Publish all three together under the matching tag. Update `setup.sha256` to the launcher's digest for the published-install check.

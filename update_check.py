@@ -16,7 +16,14 @@ from urllib.parse import urlsplit
 
 
 CURRENT_VERSION = '1.5.0'
-_REPO = 'AloeVeraZ/meowfishing_macro'
+_REPO = 'mortified-cs/meowfishing_macro'
+BRANCH = 'feature/multi-area-selling'
+SOURCE = f'{_REPO} @ {BRANCH}'
+_ROOT = Path(__file__).resolve().parent
+_COMMON = ('Meowfishing.pyw', 'update_check.py', 'shorelines.npz', 'sale_replay.html')
+_WINDOWS = ('Meowfishing.ico', 'requirements-windows.txt')
+_MAC = ('mac_backend.py', 'requirements-mac.txt', 'Meowfishing.icns', 'Meowfishing.png')
+_MAX_FILE = 8 * 1024 * 1024
 _SETUP = 'Meowfishing-Setup.cmd'
 _LATEST = f'/repos/{_REPO}/releases/latest'
 _TEMP_PREFIX = 'meowfishing-update-'
@@ -70,6 +77,10 @@ def _fetch(tag=None):
         headers['Accept'] = 'application/vnd.github+json'
     else:
         host, path, limit = 'github.com', _download_path(tag), _MAX_SETUP
+    return _request(host, path, limit, headers)
+
+
+def _request(host, path, limit, headers):
     try:
         context = ssl.create_default_context()
         # Standalone Python on macOS may lack a configured OpenSSL CA path.
@@ -98,6 +109,100 @@ def _fetch(tag=None):
                 connection.close()
     except (OSError, http.client.HTTPException, ValueError) as exc:
         raise UpdateError('Could not connect securely to GitHub. Check your connection.') from exc
+
+
+@dataclass(frozen=True)
+class ForkBuild:
+    commit: str
+    files: tuple[tuple[str, str, int], ...]
+
+    @property
+    def tag(self):
+        return self.commit[:8]
+
+
+def _metadata(path):
+    data = _request('api.github.com', f'/repos/{_REPO}/git/{path}', 1024 * 1024,
+                    {'User-Agent': 'Meowfishing-Macro/' + CURRENT_VERSION,
+                     'Accept': 'application/vnd.github+json', 'Cache-Control': 'no-cache'})
+    try:
+        info = json.loads(data)
+        if isinstance(info, dict):
+            return info
+    except (ValueError, RecursionError):
+        pass
+    raise UpdateError('GitHub returned unreadable branch details.')
+
+
+def _object_id(value):
+    return isinstance(value, str) and re.fullmatch('[0-9a-f]{40}', value)
+
+
+def _branch_head():
+    ref = _metadata('ref/heads/' + BRANCH)
+    obj = ref.get('object')
+    if (ref.get('ref') != 'refs/heads/' + BRANCH or not isinstance(obj, dict)
+            or obj.get('type') != 'commit' or not _object_id(obj.get('sha'))):
+        raise UpdateError('Could not verify the selected GitHub branch.')
+    return obj['sha']
+
+
+def _payload():
+    return _COMMON + (_MAC if sys.platform == 'darwin' else _WINDOWS)
+
+
+def _blob_id(data):
+    # Compare the exact bytes to GitHub's Git blob ID for the pinned tree.
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+def _installed(build, root):
+    payload = _payload()
+    return all((root/name).is_file() and (root/name).stat().st_size == size
+               and _blob_id((root/name).read_bytes()) == oid
+               for name, oid, size in build.files if name in payload)
+
+
+def check_fork() -> ForkBuild | None:
+    """Compare installed app files. Documentation-only pushes need no reinstall."""
+    commit = _branch_head()
+    info = _metadata('trees/' + commit)
+    tree = info.get('tree')
+    if info.get('truncated') is not False or not isinstance(tree, list):
+        raise UpdateError('Could not verify the GitHub file list.')
+    scripts = ('Install.command',) if sys.platform == 'darwin' else ('Install.cmd', 'setup_windows.py')
+    files = []
+    for name in _payload() + scripts:
+        rows = [item for item in tree if isinstance(item, dict) and item.get('path') == name]
+        if len(rows) != 1:
+            raise UpdateError('The selected build is incomplete.')
+        row = rows[0]
+        size = row.get('size')
+        if (row.get('type') != 'blob' or row.get('mode') not in ('100644', '100755')
+                or not _object_id(row.get('sha')) or type(size) is not int or not 0 < size <= _MAX_FILE):
+            raise UpdateError('The selected build contains an unexpected file.')
+        files.append((name, row['sha'], size))
+    build = ForkBuild(commit, tuple(files))
+    return None if _installed(build, _ROOT) else build
+
+
+def _stage_fork(build, folder):
+    # Only local allowlisted names from a fresh, identical offer may be written.
+    if check_fork() != build:
+        raise UpdateError('The branch changed. Check for updates again.')
+    for name, oid, size in build.files:
+        data = _request('raw.githubusercontent.com', f'/{_REPO}/{build.commit}/{name}', size,
+                        {'User-Agent': 'Meowfishing-Macro/' + CURRENT_VERSION})
+        if len(data) != size or _blob_id(data) != oid:
+            raise UpdateError('A GitHub file failed verification. Nothing was installed.')
+        if name == 'Install.cmd':
+            # Match the checkout line endings specified by .gitattributes.
+            data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+        with (folder/name).open('xb') as out:
+            out.write(data)
+    if _branch_head() != build.commit:
+        raise UpdateError('The branch changed during download. Check for updates again.')
+    return folder / ('Install.command' if sys.platform == 'darwin' else 'Install.cmd')
 
 
 def check_latest() -> Release | None:
@@ -166,23 +271,40 @@ def cleanup_update(path: Path):
 
 def install_update(release):
     """Run the pinned setup in a private directory, returning a local launch command."""
+    if isinstance(release, ForkBuild):
+        try:
+            with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as temp:
+                script = _stage_fork(release, Path(temp))
+                command, directory = _run_setup(script)
+                root = (Path(command[-1]) / 'Contents' / 'Resources'
+                        if sys.platform == 'darwin' else directory)
+                if not _installed(release, root):
+                    raise UpdateError('Could not verify the installed build. Reinstall from the fork ZIP.')
+                return command, directory
+        except OSError as exc:
+            raise UpdateError('Could not stage or check the update. Check available disk space.') from exc
     script = prepare_update(release)
     try:
+        return _run_setup(script)
+    finally:
+        cleanup_update(script)
+
+
+def _run_setup(script):
+    try:
         if sys.platform == 'darwin':
-            command = ['/bin/bash', _SETUP, '--update']
+            command = ['/bin/bash', script.name, '--update']
             flags = 0
         else:
             # Pass only constant arguments to cmd, even when TEMP contains metacharacters.
             command = [str(Path(os.environ['SystemRoot']) / 'System32' / 'cmd.exe'),
-                       '/d', '/c', _SETUP, '--update']
+                       '/d', '/c', script.name, '--update']
             flags = subprocess.CREATE_NO_WINDOW
         proc = subprocess.run(command, cwd=script.parent, check=True,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, creationflags=flags, timeout=900)
     except (OSError, subprocess.SubprocessError) as exc:
         raise UpdateError('Setup did not finish. Check your connection and free disk space.') from exc
-    finally:
-        cleanup_update(script)
 
     if sys.platform == 'darwin':
         bundle = Path.home() / 'Applications' / 'Meowfishing Macro.app'

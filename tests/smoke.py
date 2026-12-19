@@ -42,15 +42,15 @@ class Checks(unittest.TestCase):
         app = Preview(window, None)
         self.addCleanup(app.close)
         updates = m['update_check']
-        release = updates.Release('1.6.0', '0' * 64, 100)
+        release = updates.ForkBuild('a' * 40, ())
         self.assertEqual(app.panel._hit(32, 37), 'update')
         launched = Mock()
         # Run only the short mocked work item here, so there is no network or setup.
         with patch('threading.Thread.start', lambda thread: thread.run()), \
-                patch.object(updates, 'check_latest', side_effect=[
+                patch.object(updates, 'check_fork', side_effect=[
                     updates.UpdateError('No network'), None, release]), \
                 patch.object(updates, 'install_update', return_value=(['app'],root)) as install, \
-                patch.object(m['messagebox'], 'askyesno', side_effect=[False, True]), \
+                patch.object(m['messagebox'], 'askyesno', side_effect=[False, True]) as confirm, \
                 patch.object(m['subprocess'], 'Popen', launched):
             for expected in ('offline', 'current', 'available'):
                 app.panel.targets['update'][1]()
@@ -59,7 +59,15 @@ class Checks(unittest.TestCase):
                 app.poll()
                 self.assertEqual(app.update_state, expected)
                 install.assert_not_called()
+            with patch.object(app, 'worker', Mock()), patch.object(m['messagebox'], 'showinfo') as info:
+                app.panel.targets['update'][1]()
+                info.assert_called_once()
+                confirm.assert_not_called()
+                install.assert_not_called()
             app.panel.targets['update'][1]()
+            self.assertIn('mortified-cs/meowfishing_macro @ feature/multi-area-selling',
+                          confirm.call_args.args[1])
+            self.assertIn(release.tag, confirm.call_args.args[1])
             install.assert_not_called()
             launched.assert_not_called()
             with patch.object(app, 'close') as close:

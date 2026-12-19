@@ -5438,12 +5438,11 @@ class Panel:
     def _brand(self):
         a = self.app
         state = a.update_state
-        version = 'v' + update_check.CURRENT_VERSION
         text, color = {
             'ready': ('Check for updates', SOFT),
             'checking': ('Checking GitHub…', SOFT),
-            'current': ('Up to date', '#40D79C'),
-            'available': ('Update needed', '#FF526B'),
+            'current': ('Fork · Up to date', '#40D79C'),
+            'available': ('Update fork', '#FF526B'),
             'offline': ('Check failed · Retry', '#FFB45E'),
             'installing': ('Installing update…', '#7BC5FF'),
         }[state]
@@ -5454,8 +5453,6 @@ class Panel:
                 self._rect(rect, HOT, 9)
                 if state == 'current':
                     text = 'Check again'
-                elif state == 'available':
-                    text = 'Install ' + a.offer.tag
         x, y = 21, 24
         self.d.polygon([_coords((x+a,y+b)) for a,b in
                         ((0,15),(2,1),(9,6),(19,6),(26,1),(28,15))], color)
@@ -5464,8 +5461,8 @@ class Panel:
             self._rect((x+offset-1.5,y+12,x+offset+1.5,y+17), SIDEBAR, 1.5)
         self._line([x+11,y+18,x+14,y+20,x+17,y+18], SIDEBAR,1.7)
         self._text(59,27,'MEOWFISHING',16,color,'bold')
-        if state in ('current','available') and self.hover != 'update':
-            text = version + ' · ' + text
+        if state == 'available':
+            text = 'Stop to update' if a.running else 'Install ' + a.offer.tag
         self._text(59,49,text,12,color,'regular')
 
     def _sidebar(self):
@@ -5870,15 +5867,18 @@ class App:
         if self.update_state != 'available':
             self.check_updates()
             return
-        offer = self.offer
-        note = 'This will restart Meowfishing.'
         if self.running:
-            note = 'This will stop fishing and restart Meowfishing.'
-        if not messagebox.askyesno('Update Meowfishing',
-                f'Install {offer.tag} from GitHub?\n\n{note}', parent=self.root):
+            messagebox.showinfo('Update Meowfishing',
+                                'Press F9 to stop fishing before installing the update.', parent=self.root)
             return
-        if self.update_state == 'available' and self.offer == offer:
-            self.halt()
+        offer = self.offer
+        if not messagebox.askyesno('Update Meowfishing',
+                f'Install build {offer.tag} from GitHub?\n\n{update_check.SOURCE}\n\n'
+                'This will replace the installed app and restart it with fishing stopped.',
+                parent=self.root):
+            return
+        # A hotkey or another background check can arrive during the dialog.
+        if not self.running and self.update_state == 'available' and self.offer == offer:
             self._update_task(offer)
 
     def _update_task(self, offer=None):
@@ -5890,7 +5890,7 @@ class App:
 
         def work():
             try:
-                value = update_check.install_update(offer) if offer else update_check.check_latest()
+                value = update_check.install_update(offer) if offer else update_check.check_fork()
             except update_check.UpdateError as exc:
                 results.put(('error', str(exc)))
             except Exception:

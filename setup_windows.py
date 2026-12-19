@@ -168,7 +168,8 @@ def install():
     subprocess.run(pip + ["install", "--only-binary=:all:", "--require-hashes", "--no-input",
                           "--no-compile", "--no-warn-script-location", "-r", str(SOURCE / "requirements-windows.txt")], check=True)
     subprocess.run(pip + ["check"], check=True)
-    for name in ("Meowfishing.pyw", "update_check.py", "shorelines.npz", "Meowfishing.ico", "sale_replay.html"):
+    for name in ("Meowfishing.pyw", "update_check.py", "shorelines.npz", "Meowfishing.ico",
+                 "requirements-windows.txt", "sale_replay.html"):
         shutil.copyfile(SOURCE / name, target / name)
     smoke_test(target)
     print("Panel and shoreline data verified.")

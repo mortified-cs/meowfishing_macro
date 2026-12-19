@@ -68,6 +68,10 @@ jobs:
           & $runtime.FullName -I -B tests/test_christmas.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $runtime.FullName -I -B tests/test_updates.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ('${{ inputs.published }}' -ne 'true') {
+            & $runtime.FullName -I -B tests/check_fork_install.py $runtime.Directory.Parent.FullName
+          }
       - name: Install for macOS
         if: runner.os == 'macOS'
         run: |
@@ -93,3 +97,6 @@ jobs:
           "$res/python/bin/python3.12" -I -B tests/test_bites.py
           "$res/python/bin/python3.12" -I -B tests/test_christmas.py
           "$res/python/bin/python3.12" -I -B tests/test_updates.py
+          if [ "${{ inputs.published }}" != "true" ]; then
+            "$res/python/bin/python3.12" -I -B tests/check_fork_install.py "$res"
+          fi

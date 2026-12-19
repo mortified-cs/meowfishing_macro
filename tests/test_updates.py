@@ -18,7 +18,7 @@ import update_check as updates
 BODY = b'Harmless test bytes'
 SHA256 = hashlib.sha256(BODY).hexdigest()
 SETUP = 'Meowfishing-Setup.cmd'
-REPO = 'AloeVeraZ/meowfishing_macro'
+REPO = 'mortified-cs/meowfishing_macro'
 CDN = 'https://release-assets.githubusercontent.com/github-production-release-asset/1/sample?token=123'
 
 
@@ -246,6 +246,118 @@ class InstallUpdate(unittest.TestCase):
             updates.install_update(self.release)
         self.run.assert_not_called()
         self.cleanup.assert_not_called()
+
+
+class ForkUpdates(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(updates, '_ROOT', self.root))
+        self.platform = self.enterContext(patch.object(updates, 'sys', Mock(platform='win32')))
+        self.http = self.enterContext(patch.object(updates.http.client, 'HTTPSConnection'))
+        self.response = self.http.return_value.getresponse
+        self.head = '1' * 40
+        self.ref = dict(ref='refs/heads/feature/multi-area-selling',
+                        object=dict(type='commit', sha=self.head))
+        self.names = ('Meowfishing.pyw', 'update_check.py', 'shorelines.npz', 'sale_replay.html',
+                      'requirements-windows.txt', 'Meowfishing.ico', 'Install.cmd', 'setup_windows.py',
+                      'requirements-mac.txt', 'mac_backend.py', 'Meowfishing.icns',
+                      'Meowfishing.png', 'Install.command')
+        self.data = {name: name.encode() + b'\n' for name in self.names}
+        self.rows = [dict(path=name, type='blob', mode='100644', size=len(data),
+                          sha=hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest())
+                     for name, data in self.data.items()]
+
+    def metadata(self):
+        return [Response(json.dumps(obj).encode()) for obj in
+                (self.ref, dict(tree=self.rows, truncated=False))]
+
+    def offer(self):
+        self.response.side_effect = self.metadata()
+        return updates.check_fork()
+
+    def test_branch_changes_detected_without_a_version_bump(self):
+        build = self.offer()
+        self.assertEqual(build.tag, '11111111')
+        self.assertEqual([call.args[1] for call in self.http.return_value.request.call_args_list],
+                         [f'/repos/{REPO}/git/ref/heads/feature/multi-area-selling',
+                          f'/repos/{REPO}/git/trees/{self.head}'])
+        for name in updates._payload():
+            (self.root/name).write_bytes(self.data[name])
+        self.ref['object']['sha'] = '2' * 40
+        self.assertIsNone(self.offer())
+        (self.root/'Meowfishing.pyw').write_bytes(b'x' * len(self.data['Meowfishing.pyw']))
+        self.assertEqual(self.offer().commit, '2' * 40)
+
+    def test_reject_other_refs_and_untrusted_tree_entries(self):
+        for ref in ('refs/heads/main', 'refs/tags/feature/multi-area-selling'):
+            self.ref['ref'] = ref
+            with self.assertRaises(updates.UpdateError):
+                self.offer()
+        self.ref['ref'] = 'refs/heads/feature/multi-area-selling'
+        row = self.rows[0]
+        for change in [dict(mode='120000'), dict(size=True), dict(type='tree'),
+                       dict(sha='a' * 39), dict(size=updates._MAX_FILE + 1), dict(path='../file')]:
+            self.rows[0] = row | change
+            with self.subTest(change=change), self.assertRaises(updates.UpdateError):
+                self.offer()
+        self.rows.append(row)
+        self.rows[0] = row
+        with self.assertRaises(updates.UpdateError):
+            self.offer()
+
+    def test_fork_recheck_and_tampering_never_run_setup(self):
+        build = self.offer()
+        with patch.object(updates, '_run_setup') as run:
+            for reason in ('changed', 'corrupt', 'redirect', 'late change'):
+                self.ref['object']['sha'] = '1' * 40
+                downloads = [Response(self.data[name]) for name, _, _ in build.files]
+                if reason == 'changed':
+                    self.ref['object']['sha'] = '2' * 40
+                if reason == 'corrupt':
+                    downloads[-1] = Response(b'z' * build.files[-1][2])
+                if reason == 'redirect':
+                    downloads[0] = Response(status=302, Location=CDN)
+                replies = self.metadata() + downloads
+                if reason == 'late change':
+                    self.ref['object']['sha'] = '3' * 40
+                self.response.side_effect = replies + self.metadata()
+                with self.subTest(reason=reason), self.assertRaises(updates.UpdateError):
+                    updates.install_update(build)
+                run.assert_not_called()
+
+    def test_pinned_platform_download_and_installed_files_before_relaunch(self):
+        for platform, installer in [('win32', 'Install.cmd'), ('darwin', 'Install.command')]:
+            self.platform.platform = platform
+            build = self.offer()
+            target = self.root/platform
+            bundle = target/'Meowfishing Macro.app'
+            installed = bundle/'Contents'/'Resources' if platform == 'darwin' else target
+            installed.mkdir(parents=True)
+            def run(script):
+                self.assertEqual(script.name, installer)
+                self.assertEqual({p.name for p in script.parent.iterdir()}, {f[0] for f in build.files})
+                if platform == 'win32':
+                    self.assertEqual(script.read_bytes(), b'Install.cmd\r\n')
+                for name in updates._payload():
+                    (installed/name).write_bytes((script.parent/name).read_bytes())
+                if corrupt:
+                    (installed/'Meowfishing.pyw').write_bytes(b'old')
+                return [str(bundle)], target
+            for corrupt in (True, False):
+                self.http.reset_mock()
+                self.response.side_effect = (self.metadata() + [Response(self.data[name])
+                                             for name, _, _ in build.files] + self.metadata())
+                with patch.object(updates, '_run_setup', side_effect=run) as setup:
+                    if corrupt:
+                        with self.assertRaises(updates.UpdateError):
+                            updates.install_update(build)
+                    else:
+                        self.assertEqual(updates.install_update(build), ([str(bundle)], target))
+                self.assertFalse(setup.call_args.args[0].parent.exists())
+                hosts = [call.args[0] for call in self.http.call_args_list]
+                self.assertEqual(hosts[2:-1], ['raw.githubusercontent.com'] * len(build.files))
+                paths = [call.args[1] for call in self.http.return_value.request.call_args_list]
+                self.assertEqual(paths[2:-1], [f'/{REPO}/{self.head}/{name}' for name, _, _ in build.files])
 
 
 if __name__ == '__main__':
