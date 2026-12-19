@@ -213,7 +213,7 @@ class Checks(unittest.TestCase):
                              ('The marsh', 'Tansy'), ('Current spot', None),
                              ('The beach', 'Biscuit in Town'), ('Bay', 'Biscuit in Town'),
                              ('Ice lake', None),
-                             ('Crystal cave', 'Biscuit in Town')]:
+                             ('Crystal cave', 'Quartz')]:
             with self.subTest(area=area):
                 panel.targets['Locations'][1]()
                 panel.refresh()
@@ -225,7 +225,7 @@ class Checks(unittest.TestCase):
                 labels = [call.args[2] for call in text.call_args_list]
                 self.assertIn('Auto sell every 10 fish', labels)
                 self.assertTrue({'Town', 'Creek Woods', 'The Marsh',
-                                 'Biscuit', 'Hazel', 'Tansy'} <= set(labels))
+                                 'Biscuit', 'Hazel', 'Tansy', 'Crystal Cave', 'Quartz'} <= set(labels))
                 available = bool(seller) or area == 'Current spot'
                 self.assertEqual('auto_sell' in panel.targets, available)
                 switch.assert_any_call(224, available, 'auto_sell', available)

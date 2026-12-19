@@ -27,7 +27,8 @@ F8, F9 = 0x77, 0x78
 BITE_TIMEOUT = 11.0
 SALE_AT = 10
 # Travel and shoreline data use sentence case for area keys.
-SELLERS = {'Town': 'Biscuit', 'Creek woods': 'Hazel', 'The marsh': 'Tansy'}
+SELLERS = {'Town': 'Biscuit', 'Creek woods': 'Hazel', 'The marsh': 'Tansy',
+           'Crystal cave': 'Quartz'}
 
 
 # Measured relative to each area's existing overhead spawn reference.
@@ -45,7 +46,7 @@ RANKED_SHORES = {'Crystal cave': 'pond', 'The beach': 'pond', 'The marsh': 'bay'
 
 def seller_area(shore):
     # Keep a fishing destination separate from the trip to Biscuit.
-    return 'Town' if shore in ('The beach', 'Bay', 'Crystal cave') else shore
+    return 'Town' if shore in ('The beach', 'Bay') else shore
 
 
 def best_return(menu):
@@ -686,6 +687,61 @@ def ocean_edge(frame, place):
             or deck[edge+4:edge+54, 220:260].mean() < .36):
         return None
     return edge
+
+
+def _cave_view(frame):
+    h, w = frame.shape[:2]
+    width = round(w*144/h)
+    image = Image.fromarray(frame).resize((width, 144), Image.Resampling.BOX)
+    return np.asarray(image.crop((width//2-128, 0, width//2+128, 144)), dtype=np.float32)
+
+
+def cave_stairs(frame):
+    """Offset of the repeated horizontal step edges between the crystal banks."""
+    r, g, b = _cave_view(frame).transpose(2, 0, 1)
+    edges = ((b[2:]-b[:-2] > 8) & (r[2:] < 65) & (g[2:] < 65)
+             & (b[2:] > 54) & (b[2:] < 175))
+    # Allow a little camera roll. Require several broad treads and bridge
+    # narrow interruptions from the avatar or the fishing rod.
+    rows = ndimage.maximum_filter1d(edges[21:109], 3, axis=0)
+    broad = ndimage.uniform_filter1d(rows.astype(float), 13, axis=1) > .64
+    count = (broad[1:] & ~broad[:-1]).sum(axis=0)
+    spans = ndimage.binary_closing(count >= 4, np.ones(13, bool))
+    offsets = [(s.start+s.stop)/2-128 for s, in ndimage.find_objects(ndimage.label(spans)[0])
+               if 44 <= s.stop-s.start <= 90 and count[s].max() >= 6]
+    return offsets[0] if len(offsets) == 1 and abs(offsets[0]) <= 32 else None
+
+
+def cave_floor(frame):
+    """Blue-channel relief of the cobbles. Omit the HUD, cat and nameplate."""
+    blue = _cave_view(frame)[:, :, 2]
+    detail = blue - ndimage.gaussian_filter(blue, 3)
+    contrast = np.sqrt(ndimage.gaussian_filter(detail*detail, 5))
+    terrain = np.clip(detail / np.maximum(3, contrast), -2, 2)
+    terrain[:20] = terrain[105:] = 0
+    terrain[:, :32] = terrain[:, 224:] = 0
+    terrain[48:86, 106:150] = 0
+    return terrain
+
+
+def cave_offset(reference, current):
+    """Horizontal correction to a live landmark, in 144-pixel view units."""
+    # A lone bright edge or a blank capture cannot identify a junction.
+    if any((part*part).sum() < 250 for view in (reference, current)
+           for part in (view[:, :128], view[:, 128:])):
+        return None
+    shape = (160, 320)
+
+    def spectrum(view):
+        return np.fft.rfft2(view, s=shape, axes=(0, 1))
+    pairs = spectrum(current) * spectrum(reference).conj()
+    y, x = np.ogrid[-8:9, -35:36]
+    match = np.fft.irfft2(pairs, s=shape, axes=(0, 1))[y, x]
+    row, col = np.unravel_index(match.argmax(), match.shape)
+    power = np.sqrt((current*current).sum() * (reference*reference).sum())
+    if match[row, col] < .36*power or abs(row-8) > 5:
+        return None
+    return int(col)-35
 
 
 def town_path_offset(frame):
@@ -1446,6 +1502,9 @@ class FishingRun:
         if target is None:
             self.route_failures += 1
             return not self.request_recovery('Shore not verified')
+        return self._ready_to_cast(target)
+
+    def _ready_to_cast(self, target):
         self.route_failures = self.recovery_attempts = self.steps = 0
         self.line_out = self.retract_pending = self.verify_stowed = False
         self.stow_checks = self.retrieval_failures = 0
@@ -1526,7 +1585,12 @@ class FishingRun:
         self.sale_progress = 0
         self.report(self.sale_outcome + (' · Checking unlocked spots' if ranked
                                         else ' · Returning to ' + place))
-        if not trip.active() or not trip.spawn(place, ranked=ranked):
+        target = None
+        if found and place == 'Crystal cave' and trip.cave_walk and trip.active():
+            # The confirmed current Cave is already the highest ranked pond.
+            # A failed shortcut falls back to the normal verified landing.
+            target = trip.cave_pond()
+        if not trip.active() or (target is None and not trip.spawn(place, ranked=ranked)):
             self.report('Stopped · Could not verify best spot landing' if ranked else
                         'Stopped · Could not verify return to ' + place + ' spawn')
             return True
@@ -1537,6 +1601,9 @@ class FishingRun:
         self.route_failures = self.unproductive_casts = self.equip_failures = 0
         self.sale_interrupted = False
         self.check_existing = False
+        if target is not None:
+            self.report('Crystal Cave pond verified · Resuming fishing')
+            return self._ready_to_cast(target)
         if not found:
             self.report(f'Seller not found · Retrying after {SALE_AT} more fish')
         self.report('Spawn verified · Resuming shore route')
@@ -2614,7 +2681,9 @@ def _biscuit_name(rgb, x, y, size):
 
 def stall_walk_target(place, rgb):
     """Locate a stall by its coin and canopy or Town name. Never click a marker."""
-    if place not in SELLERS or not _shop_frame(rgb):
+    # Quartz's coin can be offscreen even within prompt range. Its path
+    # starts at the verified Cave spawn, never at a Creek Woods lookalike.
+    if place not in SELLERS or place == 'Crystal cave' or not _shop_frame(rgb):
         return None
     height, width = rgb.shape[:2]
     h = min(height, 480)
@@ -2858,10 +2927,13 @@ def _sell_offer(panel, header):
         if len(coins) != 1:
             continue
         _, coin = coins[0]
-        ink = button[4:-4, width//10:coin.start-8].max(axis=2) < 133
-        terms = _sale_terms(ink)
-        if _terms_match(expected, terms):
-            return (left+cols.start, top+rows.start, left+cols.stop, top+rows.stop), terms
+        text = button[4:-4, width//10:coin.start-8].max(axis=2)
+        # Scaling can add a light fringe to a narrow digit on mint. Retry
+        # using only the darker strokes, with the same full terms check.
+        for threshold in (133, 122):
+            terms = _sale_terms(text < threshold)
+            if _terms_match(expected, terms):
+                return (left+cols.start, top+rows.start, left+cols.stop, top+rows.stop), terms
     return None
 
 
@@ -4459,7 +4531,10 @@ class Trip:
             if score < .48 or max(abs(dx), abs(dy)) > 6:
                 run.report('Checking Creek · Casting view uncertain')
                 return None
-        run.center_pointer()
+        return self._shore_aim(frame, aim)
+
+    def _shore_aim(self, frame, aim):
+        self.run.center_pointer()
         h, w = frame.shape[:2]
         x, y = aim
         # Preserve the cast direction when the viewport aspect ratio changes.
@@ -4467,6 +4542,99 @@ class Trip:
         scale = min(1, .365/max(.001, abs(dx)))
         return (.5+dx*scale, .5+(y-.5)*scale)
 
+
+    def _walk_to_quartz(self):
+        """From the pond-aligned spawn, the long stall path goes right."""
+        self.run.report('Crystal Cave · Walking to Quartz · Watching for Shop / Sell')
+        fork_time = ROUTES['Crystal cave', False][0][0][1]
+        fork = previous = None
+        passed = 0.
+        started = moved = time.monotonic()
+        if not self.active():
+            return False
+        keyboard(*self.KEYS['d'], 0, 0)
+        try:
+            while self.active() and not self.run.stop.wait(.055):
+                frame = self._shore_view()
+                if frame is None:
+                    return False
+                elapsed = time.monotonic() - started
+                if has_shop_prompt(frame):
+                    if fork is not None and elapsed > passed + .5:
+                        self.cave_walk = fork, elapsed-passed
+                    return True
+                if elapsed >= 8:
+                    break
+                # Save the junction on this pass only. A slow capture must
+                # not turn a late frame into a different return landmark.
+                floor = cave_floor(frame)
+                if fork is None and fork_time <= elapsed < fork_time+.25:
+                    fork, passed = floor, elapsed
+                if previous is None or cave_offset(previous, floor) not in (-1, 0, 1):
+                    previous, moved = floor, time.monotonic()
+                elif time.monotonic()-moved > .9:
+                    break
+        finally:
+            keyboard(*self.KEYS['d'], 2, 0)
+        if self.active() and self.wait(has_shop_prompt, .45):
+            return True
+        self.search_exhausted = self.active()
+        return False
+
+    def cave_pond(self):
+        """Retrace the observed approach, then check the stairs and glowing pond."""
+        reference, duration = self.cave_walk
+        self.cave_walk = None
+        self.run.report('Quartz · Returning to the pond path')
+        frame = self._shore_view()
+        if frame is None or not has_shop_prompt(frame):
+            return None
+        frame = self._shore_step('a', duration)
+        frame = self._line_up(frame, lambda view: cave_offset(reference, cave_floor(view)))
+        if frame is None:
+            return None
+        self.run.report('Crystal Cave · Checking the stairs beside Clover')
+        frame = self._shore_step('w', 2.3)
+        # Overhanging crystals can briefly obscure the top of the flight.
+        for _ in range(3):
+            if frame is None or cave_stairs(frame) is not None:
+                break
+            frame = self._shore_step('w', .38)
+        if self._line_up(frame, cave_stairs) is None:
+            return None
+        self.run.report('Crystal Cave · Looking for the glowing pond')
+        _, label, aim = ROUTES['Crystal cave', False]
+        data = shore_data()
+
+        def at_water(view):
+            # Check the actual cast direction as well as the mapped bank.
+            patch = _cave_view(view)[50:60, 164:174]
+            if (patch[:, :, 2] > 224).mean() < .75 or patch[:, :, 1].mean() < 110:
+                return False
+            score, dx, dy = endpoint_offset(data[label], view)
+            turn, quality = match_bank(data['bank_'+label], view)
+            return (score >= .65 and max(abs(dx), abs(dy)) <= 6
+                    and quality >= .58 and abs(turn) <= 12)
+
+        end = time.monotonic() + 4.5
+        if not self.active():
+            return None
+        keyboard(*self.KEYS['w'], 0, 0)
+        try:
+            while self.active() and not self.run.stop.wait(.06):
+                frame = self._shore_view()
+                if frame is None or time.monotonic() >= end:
+                    return None
+                if at_water(frame):
+                    break
+        finally:
+            keyboard(*self.KEYS['w'], 2, 0)
+        if self.run.stop.wait(.25):
+            return None
+        frame = self._shore_view()
+        if frame is not None and at_water(frame):
+            return self._shore_aim(frame, aim)
+        return None
 
     def _approach_stall(self, place, point):
         """Hold movement through successive captures. Only a banner means arrival."""
@@ -4577,7 +4745,7 @@ class Trip:
     def find_stall(self):
         """Resolve the area before trusting even an already visible prompt."""
         self.search_exhausted = False
-        self.seller_failure = self.stall_view = None
+        self.seller_failure = self.stall_view = self.cave_walk = None
 
         def fail(message):
             self.seller_failure = message
@@ -4674,6 +4842,10 @@ class Trip:
         try:
             if place == 'Town':
                 return approach(None)
+            if place == 'Crystal cave':
+                if self._walk_to_quartz():
+                    return approach('prompt')
+                return fail('Quartz · Could not verify Shop / Sell')
 
             # Short, reversible probes; only the real Shop / Sell prompt counts.
             probes = (('w', .42), ('d', .42), ('s', .42), ('a', .42),
@@ -5426,7 +5598,7 @@ class Panel:
         available = supports_selling(area)
         destination = seller_area(area)
         if area == 'Current spot':
-            note = 'The Beach and Crystal Cave sell in Town.'
+            note = 'The Beach sells in Town.'
         elif available:
             seller = SELLERS[destination]
             name = 'Beach bay' if area == 'Bay' else area.title()
@@ -5477,7 +5649,7 @@ class Panel:
             self._text(x+44,y,label,14.5,WHITE if selected else SOFT)
             if name in SELLERS:
                 self._text(right-43,y,SELLERS[name],13,PINK if selected else MUTED,'regular','r')
-            elif name in ('The beach', 'Crystal cave'):
+            elif name == 'The beach':
                 self._text(right-43,y,'Sell in Town',13,PINK if selected else MUTED,'regular','r')
             elif name == 'Bay':
                 self._text(right-43,y,'Shortcut',13,PINK if selected else MUTED,'regular','r')

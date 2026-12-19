@@ -1436,7 +1436,7 @@ class RouteTests(unittest.TestCase):
                 trip.navigate.assert_called_once_with(area, False)
                 self.assert_cast_after_walk(run, run.capture.return_value)
 
-    def test_crystal_cave_uses_biscuit_and_returns_to_pond_on_repeated_sales(self):
+    def test_crystal_cave_uses_quartz_and_returns_to_pond_on_repeated_sales(self):
         for choice in ("Current spot", "Crystal cave", "Bay"):
             with self.subTest(choice=choice):
                 current = "The beach" if choice == "Bay" else "Crystal cave"
@@ -1451,7 +1451,105 @@ class RouteTests(unittest.TestCase):
                     self.assertEqual(run.sale_progress, 0)
                 self.assertEqual(trip.travel, ["Town", "Crystal cave"] * 2)
                 self.assertEqual(merchant.trade.call_count, 2)
-                run._report.assert_any_call("Looking for Biscuit · Town")
+                # Already at a prompt, with no observed walk to retrace.
+                # The Town hops above reset spawn, the merchant stays local.
+                self.assertEqual([call.args[0] for call in run._report.call_args_list
+                                  if call.args[0].startswith("Looking for ")],
+                                 (["Looking for Biscuit · Town"] if choice == "Bay" else
+                                  ["Looking for Quartz · Crystal Cave"]) +
+                                 ["Looking for Quartz · Crystal Cave"])
+                self.assert_cast_after_walk(run, run.capture.return_value)
+
+    @staticmethod
+    def cave_views():
+        floor = np.full((144, 256, 3), (22, 18, 135), np.uint8)
+        floor[:, :, 2] = np.random.default_rng(74).integers(70, 151, (144, 256))
+        stairs = np.full_like(floor, (21, 19, 105))
+        stairs[24:102:7, 94:162, 2] = 143
+        pond = np.full_like(floor, (26, 19, 125))
+        pond[:72, 148:] = (150, 175, 250)
+        return floor, stairs, pond
+
+    def test_cave_junction_drift_and_stairs_need_distinct_landmarks(self):
+        floor, stairs, pond = self.cave_views()
+        relief, offset = macro["cave_floor"], macro["cave_offset"]
+        for shift in (-21, 0, 14):
+            displaced = relief(np.roll(floor, shift, axis=1))
+            self.assertEqual(offset(relief(floor), displaced), shift)
+            self.assertEqual(macro["cave_stairs"](np.roll(stairs, shift, axis=1)), shift)
+        self.assertIsNone(offset(relief(floor), relief(stairs)))
+        self.assertIsNone(offset(relief(pond), relief(pond)))
+        self.assertIsNone(macro["cave_stairs"](pond))
+        self.assertIsNone(macro["cave_stairs"](floor))
+        self.assertIsNone(macro["stall_walk_target"]("Crystal cave", marsh_view()))
+
+    def test_quartz_walk_retraces_live_fork_checks_stairs_and_casts(self):
+        for case in ("verified", "lost fork", "no stairs", "wrong bank", "no sale"):
+            with self.subTest(case=case):
+                run, trip, merchant, _ = self.sale_session("Current spot", "Crystal cave")
+                run.best_spot = True
+                walk = self.watch_walk(run)
+                floor, stairs, pond = self.cave_views()
+                prompt = floor.copy()
+                merchant.trade.return_value = case != "no sale"
+                def capture():
+                    if "d" in walk.held:
+                        if walk.now < 4.2:
+                            return np.roll(floor, -round(walk.now*76), axis=1)
+                        return prompt
+                    if not trip.step.called:
+                        return prompt if walk.now else floor
+                    if trip.step.call_args.args[0] == "a":
+                        return stairs if case == "lost fork" else np.roll(floor, -63, axis=1)
+                    if "w" in walk.held or walk.events[-1] == "-w":
+                        return pond
+                    return floor if case == "no stairs" else stairs
+                run.capture.side_effect = capture
+                with patch.dict(env, has_shop_prompt=lambda v: v is prompt,
+                                endpoint_offset=lambda *_: (.73, -4, 2),
+                                match_bank=lambda *_: (9, .2 if case == "wrong bank" else .68)):
+                    self.assertEqual(run.visit_stall(), case == "no sale")
+                self.assertEqual(walk.events[:2], ["+d", "-d"])
+                self.assertGreaterEqual(walk.moving, 4.2)
+                self.assertFalse(walk.held)
+                merchant.trade.assert_called_once_with(dry_run=False)
+                run._report.assert_any_call("Looking for Quartz · Crystal Cave")
+                if case == "no sale":
+                    self.assertTrue(run.sale_interrupted)
+                    trip.step.assert_not_called()
+                    self.assertEqual(trip.travel, [])
+                elif case == "verified":
+                    self.assertEqual(walk.events, ["+d", "-d", "+w", "-w"])
+                    self.assertEqual(trip.travel, [])
+                    self.assertEqual([c.args[0] for c in trip.step.call_args_list], ["a", "w"])
+                    self.assertAlmostEqual(trip.step.call_args_list[0].args[1], 4.235-.77, delta=.08)
+                    trip.navigate.assert_not_called()
+                    self.assertAlmostEqual(run.default_aim[1], .38)
+                    self.assert_cast_after_walk(run, pond)
+                else:
+                    self.assertEqual(trip.travel, ["Town", "Crystal cave"])
+                    trip.navigate.assert_called_once_with("Crystal cave", False)
+                    self.assertEqual(bool("+w" in walk.events), case == "wrong bank")
+
+    def test_quartz_interrupt_stall_and_missing_banner_release_movement(self):
+        for cause in ("pause", "stop", "static", "missing", "no HUD"):
+            with self.subTest(cause=cause):
+                run, trip, merchant, _ = self.sale_session("Crystal cave", "Crystal cave")
+                walk = self.watch_walk(run)
+                floor = self.cave_views()[0]
+                if cause == "pause":
+                    walk.interrupt = lambda: setattr(trip, "paused", True)
+                if cause == "stop":
+                    walk.interrupt = run.stop.set
+                run.capture.side_effect = lambda: (np.roll(floor, -round(walk.now*76), axis=1)
+                                                   if cause == "missing" else floor)
+                with patch.dict(env, has_shop_prompt=lambda _: False,
+                                rod_slot=lambda _: None if cause == "no HUD" and walk.held else True):
+                    self.assertEqual(run.visit_stall(), cause not in ("static", "missing"))
+                self.assertEqual(walk.events, ["+d", "-d"])
+                self.assertFalse(walk.held)
+                self.assertLessEqual(walk.moving, 8.1 if cause == "missing" else 1.1)
+                merchant.trade.assert_not_called()
 
     def test_best_spot_never_advances_on_failed_sale_or_unverified_landing(self):
         for reason in ("trade", "empty", "dropped", "locked", "wrong seller area"):

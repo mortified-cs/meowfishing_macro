@@ -75,7 +75,7 @@ Every area has its own inland water and its own access to the ocean bay. Area se
 | Creek Woods | Hazel | Creek | Creek Woods pier |
 | The Marsh | Tansy | Marsh | Marsh boardwalk |
 | The Beach | Biscuit in Town | Beach pond | Beach bay |
-| Crystal Cave | Biscuit in Town | Cave pool | Walk still needs mapping |
+| Crystal Cave | Quartz | Cave pool | Walk still needs mapping |
 | Ice Lake | Auto sell unavailable | Lake | Walk still needs mapping |
 
 Choose where to fish in **Advanced → Locations** before pressing **F8**. Both switches start off.
@@ -89,9 +89,10 @@ The Town walk crosses the square and follows the hedge path. The Creek Woods and
 #### What happens during a sale
 
 - The counter advances on collected catch cards. Crates, missed casts and fish already in the bag do not advance it. F9 and F8 preserve progress in the open app. Turning the switch off resets it. Simple mode never sells.
-- The macro checks the current area in Travel. It clicks the teal **Go** button or the gold quest **Go** button and verifies the landing before walking. Both shores of The Beach and the Crystal Cave pond use **Town → Go** to reach Biscuit. If a required button stays unavailable, the macro stops.
+- The macro checks the current area in Travel. It clicks the teal **Go** button or the gold quest **Go** button and verifies the landing before walking. Both shores of The Beach use **Town → Go** to reach Biscuit. If a required button stays unavailable, the macro stops.
 - At a verified Town spawn the macro holds **W** for about two seconds to walk past the fountain. It then looks for Biscuit on the right and steers using the visible name or striped stall. The nearby **Talk** prompt is ignored.
 - After Travel to Creek Woods or The Marsh, the camera looks straight down and zooms out to find Hazel or Tansy. If the quest banner covers Hazel’s coin, her name and nearby striped awning must both be visible. During a run it can reuse a successful overhead view to adjust the camera once on a later landing. It still needs a fresh sighting before following a vendor. Camera calibration and these visual references expire when you stop.
+- In Crystal Cave the macro lines up at spawn facing the pond path and holds **D** toward Quartz until **Shop / Sell** appears. The coin can be offscreen. After the shop closes, it retraces that walk to a temporary view of the stone path, checks the stairs by Clover and verifies the glowing pond before casting. If it loses the route, it uses the normal Travel reset to return to the Cave. A Town stop during that reset is for Travel only.
 - During the approach the macro holds movement keys while checking the screen. It releases them when the prompt appears, the target disappears, progress stalls, Roblox loses focus or you press **F9**. If a search ends cleanly without a prompt, it returns to shore and tries again after 10 more fish.
 - Only a verified **Shop / Sell** prompt allows interaction. The macro clicks it first and tries **E** only if the click fails and the prompt remains. It verifies the open shop and uses **Select all** or **Add all**. The fish count and price in **SELLING** must match the blue-green **Sell … fish** button, including thousands separators. It rechecks on hover before clicking, waits for the tray to stay clear and verifies the shop closed. The Sold message can briefly cover the prompt, so the macro waits for it to reappear. An uncertain transaction stops the run.
 - The area determines which seller to look for. Biscuit and Hazel have nameplate checks. Tansy uses the coin and green striped awning. The macro cannot verify a server credit directly. [Live gameplay checks](docs/selling-checks.md) are still needed for each approach and sale.
